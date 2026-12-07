@@ -1,10 +1,11 @@
--- JEJE HUB | Fish It catch notification companion v1.2 Lite
+-- JEJE WEBHOOK | Fish It catch notification companion v1.5 Blue Glass
 -- Protocol matched to JEJE Collection v1.0.0 Pterodactyl Lite (POST /catch; GET /healthz).
 -- No autofishing, game remote calls, private game hooks, or anti-cheat bypass.
 -- Only use with sessions and data you are authorized to access.
 -- Delta is an unofficial executor; its runtime and the actual Fish It UI have not been tested.
 local CONFIG = {
     ENDPOINT = "https://jejehub.nekohost.id/catch", -- public gateway URL; no secret bundled
+    ICON_IMAGE = "",         -- optional approved Roblox image asset: rbxassetid://123; default J mark
     TOKEN = "",              -- sender-only token, NEVER the admin token
     POPUP_PATH = "",         -- PlayerGui-relative path, e.g. ExampleGui/ExampleFrame (not a real Fish It path)
     USE_CATALOG_TIER = false,   -- candidate catalog is not authoritative; verify during calibration
@@ -232,8 +233,22 @@ local function mutationSet(csv)
     end
     return selected
 end
-local function passFilter(d, tiers, selected)
-    return tiers[d.tier]==true and (next(selected)==nil or selected[mutationKey(d.mutation)]==true)
+local function fishSet(csv)
+    local selected={}
+    for name in tostring(csv or ""):gmatch("[^,]+") do
+        local key=trim(name):lower()
+        if key~="" then selected[key]=true end
+    end
+    return selected
+end
+local function passFilter(d, tiers, selected, extra)
+    if not tiers[d.tier] or (next(selected)~=nil and not selected[mutationKey(d.mutation)]) then return false end
+    if extra then
+        if extra.fish and next(extra.fish)~=nil and not extra.fish[trim(d.fish):lower()] then return false end
+        if extra.shiny and d.shiny~=true then return false end
+        if extra.big and d.big~=true then return false end
+    end
+    return true
 end
 local function validToken(token)
     return #token==64 and token:match("^[0-9a-f]+$")~=nil
@@ -296,8 +311,17 @@ local function publicEventId(id)
     if type(id)=="string" and #id>0 and #id<=90 and id:match("^[%w_.:%-]+$") then return "chat:"..id end
 end
 
+-- Local notification mute uses exact, case-insensitive public usernames.
+local function playerKey(name) return trim(name):lower() end
+local function pruneMutedQueue(queue,muted)
+    local count=0
+    for i=#queue,1,-1 do
+        if muted[playerKey(queue[i].player)] then table.remove(queue,i);count=count+1 end
+    end
+    return count
+end
 -- Pure parser interface for offline tests. Not reached in Roblox.
-if not game then return {parsePopup=parsePopup,validEndpoint=validEndpoint,validToken=validToken,fingerprint=fingerprint,normalizeEndpoint=normalizeEndpoint,mutationSet=mutationSet,passFilter=passFilter,parseAnnouncement=parseAnnouncement,announcementText=announcementText,publicFingerprint=publicFingerprint,publicEventId=publicEventId} end
+if not game then return {playerKey=playerKey,pruneMutedQueue=pruneMutedQueue,parsePopup=parsePopup,validEndpoint=validEndpoint,validToken=validToken,fingerprint=fingerprint,normalizeEndpoint=normalizeEndpoint,mutationSet=mutationSet,passFilter=passFilter,fishSet=fishSet,parseAnnouncement=parseAnnouncement,announcementText=announcementText,publicFingerprint=publicFingerprint,publicEventId=publicEventId} end
 
 local Players=game:GetService("Players")
 local HttpService=game:GetService("HttpService")
@@ -317,44 +341,154 @@ local stop=Instance.new("BindableEvent");stop.Name="Stop";stop.Parent=gui
 local alive=true;local auto=false;local busy=false;local pending=nil;local lastAttempt=-100;local lastCompleted=-100
 local stopPublicMonitor
 local publicQueue={}
+local mutedPlayers={}
 local endpoint=normalizeEndpoint(CONFIG.ENDPOINT) or "";local token=CONFIG.TOKEN
-local tierFilter={SECRET=true,FORGOTTEN=true};local selectedMutations={}
+local tierFilter={SECRET=true,FORGOTTEN=true};local selectedMutations={};local extraFilter={fish={},shiny=false,big=false}
 local calibratedPath=nil;local calibratedPolicy=nil;local lastFingerprint=nil;local absentSince=nil
 local inferredTier=CONFIG.USE_CATALOG_TIER;local assumeNormal=CONFIG.ASSUME_NORMAL
 local statusBox,autoButton
 stop.Event:Connect(function() alive=false;auto=false;token="";if stopPublicMonitor then stopPublicMonitor() end end)
 gui.Destroying:Connect(function() alive=false;auto=false;token="";if stopPublicMonitor then stopPublicMonitor() end end)
 
-local C={bg=Color3.fromRGB(13,22,33),surface=Color3.fromRGB(25,39,54),text=Color3.fromRGB(235,243,249),muted=Color3.fromRGB(155,180,196),teal=Color3.fromRGB(103,225,211),red=Color3.fromRGB(245,130,144)}
+-- Compact blue glass shell: native Roblox GUI; no external UI library.
+local C={bg=Color3.fromRGB(7,24,54),surface=Color3.fromRGB(18,49,86),raised=Color3.fromRGB(20,66,112),line=Color3.fromRGB(51,105,166),text=Color3.fromRGB(237,247,255),muted=Color3.fromRGB(165,195,227),teal=Color3.fromRGB(29,157,242),green=Color3.fromRGB(81,223,164),red=Color3.fromRGB(255,145,145),dark=Color3.fromRGB(7,26,54)}
 local function round(o,r) local u=Instance.new("UICorner");u.CornerRadius=UDim.new(0,r or 8);u.Parent=o end
-local frame=Instance.new("Frame");frame.Size=UDim2.new(.92,0,.82,0);frame.Position=UDim2.new(.5,0,.5,0);frame.AnchorPoint=Vector2.new(.5,.5);frame.BackgroundColor3=C.bg;frame.BorderSizePixel=0;frame.Parent=gui;round(frame,12)
-local limit=Instance.new("UISizeConstraint");limit.MaxSize=Vector2.new(420,680);limit.Parent=frame
-local header=Instance.new("TextLabel");header.BackgroundTransparency=1;header.Position=UDim2.fromOffset(14,0);header.Size=UDim2.new(1,-100,0,52);header.Font=Enum.Font.GothamBold;header.TextSize=18;header.TextColor3=C.teal;header.Text="JEJE HUB | LITE 1.2";header.TextXAlignment=Enum.TextXAlignment.Left;header.Parent=frame
-local mini=Instance.new("TextButton");mini.Size=UDim2.fromOffset(68,32);mini.Position=UDim2.new(1,-78,0,10);mini.BackgroundColor3=C.surface;mini.TextColor3=C.text;mini.Font=Enum.Font.GothamBold;mini.TextSize=12;mini.Text="Hide";mini.Parent=frame;round(mini)
-local show=Instance.new("TextButton");show.Size=UDim2.fromOffset(110,38);show.Position=UDim2.new(0,12,.5,-19);show.BackgroundColor3=C.bg;show.TextColor3=C.teal;show.Font=Enum.Font.GothamBold;show.TextSize=13;show.Text="JEJE HUB";show.Visible=false;show.Parent=gui;round(show)
-mini.Activated:Connect(function() frame.Visible=false;show.Visible=true end)
-show.Activated:Connect(function() show.Visible=false;frame.Visible=true end)
-local scroll=Instance.new("ScrollingFrame");scroll.Position=UDim2.fromOffset(10,52);scroll.Size=UDim2.new(1,-20,1,-62);scroll.BackgroundTransparency=1;scroll.BorderSizePixel=0;scroll.ScrollBarThickness=4;scroll.AutomaticCanvasSize=Enum.AutomaticSize.Y;scroll.CanvasSize=UDim2.new();scroll.Parent=frame
-local layout=Instance.new("UIListLayout");layout.Padding=UDim.new(0,6);layout.SortOrder=Enum.SortOrder.LayoutOrder;layout.Parent=scroll
-local order=0
-local function add(o,h) order=order+1;o.LayoutOrder=order;o.Size=UDim2.new(1,-8,0,h);o.Parent=scroll;return o end
+local function stroke(o,col,thickness) local u=Instance.new("UIStroke");u.ApplyStrokeMode=Enum.ApplyStrokeMode.Border;u.Color=col or C.line;u.Thickness=thickness or 1;u.Parent=o;return u end
+local function padding(o,l,r,t,b) local u=Instance.new("UIPadding");u.PaddingLeft=UDim.new(0,l or 0);u.PaddingRight=UDim.new(0,r or l or 0);u.PaddingTop=UDim.new(0,t or 0);u.PaddingBottom=UDim.new(0,b or t or 0);u.Parent=o end
+local function textObject(class,parent,text,size,bold)
+    local o=Instance.new(class);o.BackgroundTransparency=1;o.BorderSizePixel=0;o.Text=tostring(text or "");o.TextColor3=C.text;o.Font=bold and Enum.Font.GothamBold or Enum.Font.Gotham;o.TextSize=size or 13;o.Parent=parent;return o
+end
+local root=Instance.new("Frame");root.Name="SafeArea";root.BackgroundTransparency=1;root.BorderSizePixel=0;root.Size=UDim2.fromScale(1,1);root.Parent=gui
+local frame=Instance.new("Frame");frame.Name="Panel";frame.Size=UDim2.new(.90,0,.88,0);frame.Position=UDim2.fromScale(.5,.5);frame.AnchorPoint=Vector2.new(.5,.5);frame.BackgroundColor3=C.bg;frame.BackgroundTransparency=.16;frame.BorderSizePixel=0;frame.ClipsDescendants=true;frame.Parent=root;round(frame,13);local border=stroke(frame,C.teal,1.4);border.Transparency=.15
+local limit=Instance.new("UISizeConstraint");limit.MaxSize=Vector2.new(370,350);limit.Parent=frame
+local mark=textObject("TextLabel",frame,"J",22,true);mark.Position=UDim2.fromOffset(10,8);mark.Size=UDim2.fromOffset(32,32);mark.BackgroundTransparency=0;mark.BackgroundColor3=C.raised;round(mark,9);stroke(mark,C.teal)
+local header=textObject("TextLabel",frame,"JEJE WEBHOOK",15,true);header.Position=UDim2.fromOffset(50,6);header.Size=UDim2.new(1,-112,0,20);header.TextXAlignment=Enum.TextXAlignment.Left;header.TextTruncate=Enum.TextTruncate.AtEnd
+local subtitle=textObject("TextLabel",frame,"FISH IT  /  LITE 1.5",10,false);subtitle.Position=UDim2.fromOffset(50,25);subtitle.Size=UDim2.new(1,-112,0,14);subtitle.TextColor3=C.muted;subtitle.TextXAlignment=Enum.TextXAlignment.Left;subtitle.TextTruncate=Enum.TextTruncate.AtEnd
+local mini=textObject("TextButton",frame,"-",22,true);mini.Size=UDim2.fromOffset(34,32);mini.Position=UDim2.new(1,-44,0,8);mini.BackgroundTransparency=0;mini.BackgroundColor3=C.surface;round(mini,9);stroke(mini)
+local show=textObject("TextButton",root,"J",25,true);show.Name="FloatingLogo";show.Size=UDim2.fromOffset(48,48);show.Position=UDim2.new(0,12,.5,-27);show.BackgroundTransparency=0;show.BackgroundColor3=C.bg;show.BackgroundTransparency=.13;show.AutoButtonColor=false;show.Active=true;show.Visible=false;round(show,24);stroke(show,C.teal,2)
+local iconId=trim(CONFIG.ICON_IMAGE)
+if iconId:match("^rbxassetid://%d+$") then
+    local headIcon=Instance.new("ImageLabel");headIcon.BackgroundTransparency=1;headIcon.Size=UDim2.fromScale(1,1);headIcon.Image=iconId;headIcon.ScaleType=Enum.ScaleType.Fit;headIcon.Parent=mark;round(headIcon,8)
+    headIcon:GetPropertyChangedSignal("IsLoaded"):Connect(function() mark.Text=headIcon.IsLoaded and "" or "J" end)
+    if headIcon.IsLoaded then mark.Text="" end
+    local icon=Instance.new("ImageLabel");icon.BackgroundTransparency=1;icon.Size=UDim2.fromScale(.86,.86);icon.AnchorPoint=Vector2.new(.5,.5);icon.Position=UDim2.fromScale(.5,.5);icon.Image=iconId;icon.ScaleType=Enum.ScaleType.Fit;icon.Parent=show;round(icon,24)
+    icon:GetPropertyChangedSignal("IsLoaded"):Connect(function() show.Text=icon.IsLoaded and "" or "J" end)
+    if icon.IsLoaded then show.Text="" end
+end
+local floatingDot=Instance.new("Frame");floatingDot.Size=UDim2.fromOffset(11,11);floatingDot.Position=UDim2.new(1,-12,1,-12);floatingDot.BackgroundColor3=C.muted;floatingDot.BorderSizePixel=0;floatingDot.Parent=show;round(floatingDot,8);stroke(floatingDot,C.bg,2)
+local UIS=game:GetService("UserInputService")
+local gesture=nil;local dragConnections={};local hasFloatingPosition=false
+local function placeLogo(x,y)
+    local size=root.AbsoluteSize;local buttonSize=show.AbsoluteSize
+    x=math.clamp(x,0,math.max(0,size.X-buttonSize.X));y=math.clamp(y,0,math.max(0,size.Y-buttonSize.Y))
+    show.Position=UDim2.fromOffset(math.floor(x+.5),math.floor(y+.5))
+end
+local function clampLogo()
+    local p=show.AbsolutePosition-root.AbsolutePosition;placeLogo(p.X,p.Y)
+end
+local function restorePanel()
+    gesture=nil;show.Visible=false;frame.Visible=true
+end
+mini.Activated:Connect(function()
+    frame.Visible=false;show.Visible=true
+    if hasFloatingPosition then clampLogo() else placeLogo(12,math.max(0,(root.AbsoluteSize.Y-48)/2));hasFloatingPosition=true end
+end)
+-- Separate a tap from a drag. Do not use the deprecated Draggable property.
+show.InputBegan:Connect(function(inputObject)
+    local kind=inputObject.UserInputType
+    if gesture or not show.Visible or (kind~=Enum.UserInputType.Touch and kind~=Enum.UserInputType.MouseButton1) then return end
+    local p=show.AbsolutePosition-root.AbsolutePosition
+    gesture={input=inputObject,kind=kind,start=Vector2.new(inputObject.Position.X,inputObject.Position.Y),origin=p,moved=false}
+end)
+local function moveGesture(position)
+    if not gesture then return end
+    local delta=Vector2.new(position.X,position.Y)-gesture.start
+    if delta.Magnitude>=7 then gesture.moved=true end
+    if gesture.moved then placeLogo(gesture.origin.X+delta.X,gesture.origin.Y+delta.Y) end
+end
+dragConnections[#dragConnections+1]=UIS.InputChanged:Connect(function(inputObject)
+    if not gesture or not show.Visible then return end
+    if (gesture.kind==Enum.UserInputType.Touch and inputObject==gesture.input) or (gesture.kind==Enum.UserInputType.MouseButton1 and inputObject.UserInputType==Enum.UserInputType.MouseMovement) then moveGesture(inputObject.Position) end
+end)
+dragConnections[#dragConnections+1]=UIS.InputEnded:Connect(function(inputObject)
+    if not gesture then return end
+    if inputObject==gesture.input or (gesture.kind==Enum.UserInputType.MouseButton1 and inputObject.UserInputType==Enum.UserInputType.MouseButton1) then
+        moveGesture(inputObject.Position);local moved=gesture.moved;gesture=nil
+        if not moved and show.Visible and inputObject.UserInputState~=Enum.UserInputState.Cancel then restorePanel() end
+    end
+end)
+-- Activated only handles non-pointer activation (e.g. gamepad); pointer gestures are handled above.
+show.Activated:Connect(function(inputObject)
+    if inputObject and inputObject.UserInputType==Enum.UserInputType.Gamepad1 and show.Visible then restorePanel() end
+end)
+dragConnections[#dragConnections+1]=root:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() if show.Visible and not gesture then clampLogo() end end)
+dragConnections[#dragConnections+1]=UIS.WindowFocusReleased:Connect(function() gesture=nil end)
+local function disconnectDrag()
+    gesture=nil;for _,conn in ipairs(dragConnections) do conn:Disconnect() end;dragConnections={}
+end
+gui.Destroying:Connect(disconnectDrag);stop.Event:Connect(disconnectDrag)
+local nav=Instance.new("Frame");nav.BackgroundTransparency=1;nav.Position=UDim2.fromOffset(8,46);nav.Size=UDim2.new(1,-16,0,32);nav.Parent=frame
+local tabs,pages={},{}
+local function selectTab(which)
+    for i,p in ipairs(pages) do
+        p.Visible=(i==which);tabs[i].BackgroundColor3=i==which and C.teal or C.surface;tabs[i].TextColor3=i==which and C.text or C.muted
+    end
+end
+for i,name in ipairs({"Monitor","Filter","Players","Webhook"}) do
+    local t=textObject("TextButton",nav,name,12,true);t.BackgroundTransparency=.08;t.BackgroundColor3=C.surface;t.Size=UDim2.new(1/4,-4,1,0);t.Position=UDim2.new((i-1)/4,2,0,0);round(t,8);tabs[i]=t
+    local p=Instance.new("ScrollingFrame");p.Name=name;p.Position=UDim2.fromOffset(10,84);p.Size=UDim2.new(1,-20,1,-130);p.BackgroundTransparency=1;p.BorderSizePixel=0;p.ScrollBarThickness=3;p.ScrollBarImageColor3=C.muted;p.AutomaticCanvasSize=Enum.AutomaticSize.Y;p.CanvasSize=UDim2.new();p.ScrollingDirection=Enum.ScrollingDirection.Y;p.Parent=frame;pages[i]=p
+    local layout=Instance.new("UIListLayout");layout.Padding=UDim.new(0,5);layout.SortOrder=Enum.SortOrder.LayoutOrder;layout.Parent=p
+    local tabIndex=i;t.Activated:Connect(function() selectTab(tabIndex) end)
+end
+selectTab(4)
+local footer=Instance.new("Frame");footer.Name="Status";footer.Position=UDim2.new(0,10,1,-40);footer.Size=UDim2.new(1,-20,0,32);footer.BackgroundTransparency=.16;footer.BackgroundColor3=C.surface;footer.BorderSizePixel=0;footer.Parent=frame;round(footer,9);stroke(footer)
+local statusDot=Instance.new("Frame");statusDot.Size=UDim2.fromOffset(7,7);statusDot.Position=UDim2.fromOffset(10,11);statusDot.BackgroundColor3=C.muted;statusDot.BorderSizePixel=0;statusDot.Parent=footer;round(statusDot,5)
+statusBox=textObject("TextLabel",footer,"Belum dikonfigurasi. Token hanya dalam memori.",11,false);statusBox.Position=UDim2.fromOffset(24,4);statusBox.Size=UDim2.new(1,-32,1,-8);statusBox.TextWrapped=true;statusBox.TextScaled=true;statusBox.TextXAlignment=Enum.TextXAlignment.Left;statusBox.TextYAlignment=Enum.TextYAlignment.Center;statusBox.TextColor3=C.muted
+local textLimit=Instance.new("UITextSizeConstraint");textLimit.MinTextSize=9;textLimit.MaxTextSize=12;textLimit.Parent=statusBox
+local order=0;local buildPage=4
+local collecting=nil
+local function add(o,h)
+    order=order+2;o.LayoutOrder=order;o.Size=UDim2.new(1,-5,0,h);o.Parent=pages[buildPage]
+    if collecting then collecting[#collecting+1]=o;o.Visible=false end
+    return o
+end
 local function label(text,h,color)
-    local o=Instance.new("TextLabel");o.BackgroundTransparency=1;o.Text=text;o.TextColor3=color or C.muted;o.Font=Enum.Font.Gotham;o.TextSize=13;o.TextWrapped=true;o.TextXAlignment=Enum.TextXAlignment.Left;return add(o,h or 28)
+    local section=tonumber(text:match("^(%d%d) /"))
+    if section then buildPage=section==1 and 4 or (section==2 and 2 or 1) end
+    local o=textObject("TextLabel",nil,text,section and 11 or 12,section~=nil);o.TextColor3=color or C.muted;o.TextWrapped=true;o.TextXAlignment=Enum.TextXAlignment.Left
+    return add(o,h or 24)
 end
 local function input(placeholder,value,h)
-    local o=Instance.new("TextBox");o.BackgroundColor3=C.surface;o.TextColor3=C.text;o.PlaceholderColor3=C.muted;o.PlaceholderText=placeholder;o.Text=value or "";o.ClearTextOnFocus=false;o.TextSize=13;o.Font=Enum.Font.Gotham;o.TextXAlignment=Enum.TextXAlignment.Left;o.BorderSizePixel=0;round(o);local p=Instance.new("UIPadding");p.PaddingLeft=UDim.new(0,9);p.PaddingRight=UDim.new(0,9);p.Parent=o;return add(o,h or 38)
+    local o=textObject("TextBox",nil,value or "",13,false);o.BackgroundTransparency=.12;o.BackgroundColor3=C.surface;o.PlaceholderColor3=C.muted;o.PlaceholderText=placeholder;o.ClearTextOnFocus=false;o.TextXAlignment=Enum.TextXAlignment.Left;o.TextTruncate=Enum.TextTruncate.AtEnd;round(o,9);stroke(o);padding(o,10,10,4,4);return add(o,h or 34)
 end
 local function button(text,fn,color)
-    local o=Instance.new("TextButton");o.BackgroundColor3=color or C.surface;o.TextColor3=C.text;o.Font=Enum.Font.GothamBold;o.TextSize=13;o.Text=text;o.TextWrapped=true;o.BorderSizePixel=0;round(o);add(o,39);o.Activated:Connect(function() if alive then fn(o) end end);return o
+    local o=textObject("TextButton",nil,text,12,true);o.BackgroundTransparency=.10;o.BackgroundColor3=color and C.teal or C.surface;o.TextColor3=C.text;o.TextWrapped=true;round(o,9);stroke(o,color and C.teal or C.line);padding(o,8,8,3,3);add(o,34);o.Activated:Connect(function() if alive then fn(o) end end);return o
+end
+-- Compact two-column controls; the outer scroll list owns just one row.
+local function pair(a,b)
+    local holder=Instance.new("Frame");holder.Name="ButtonPair";holder.BackgroundTransparency=1;holder.BorderSizePixel=0
+    holder.LayoutOrder=math.min(a.LayoutOrder,b.LayoutOrder);holder.Size=UDim2.new(1,-5,0,34);holder.Parent=a.Parent
+    a.Parent=holder;b.Parent=holder
+    a.Size=UDim2.new(.5,-3,1,0);b.Size=UDim2.new(.5,-3,1,0)
+    a.Position=UDim2.fromOffset(0,0);b.Position=UDim2.new(.5,3,0,0)
+    return holder
+end
+local function fold(title,group)
+    local open=false
+    return button(title.."  +",function(o)
+        open=not open;o.Text=title..(open and "  -" or "  +")
+        for _,item in ipairs(group) do item.Visible=open end
+    end)
 end
 local function status(text,bad)
     if not alive then return end
-    statusBox.Text=tostring(text);statusBox.TextColor3=bad and C.red or C.teal
+    statusBox.Text=tostring(text);statusBox.TextColor3=bad and C.red or C.text;statusDot.BackgroundColor3=bad and C.red or C.green
 end
 local function setAuto(value)
     if stopPublicMonitor then stopPublicMonitor() end
     auto=value
-    if autoButton then autoButton.Text=auto and "AUTO: ON | Stop" or "AUTO: OFF | Start" end
+    floatingDot.BackgroundColor3=auto and C.green or C.muted
+    if autoButton then autoButton.Text=auto and "AUTO: ON | Stop" or "AUTO: OFF | Start";autoButton.BackgroundColor3=auto and C.green or C.teal end
 end
 local function configured() return validEndpoint(endpoint) and validToken(token) and type(requestFn)=="function" end
 local function requestSend(d,retry)
@@ -364,7 +498,11 @@ local function requestSend(d,retry)
     if retry and not pending then status("Tidak ada antrean retry.",true);return false end
     if os.clock()-lastAttempt<8.3 then status("Cooldown 8 detik; coba kembali dengan ID yang sama.",true);return false end
     if retry then d=pending end
-    if not retry and not d.isTest and not passFilter(d,tierFilter,selectedMutations) then
+    if d.fromPublic and mutedPlayers[playerKey(d.player)] then
+        if retry then pending=nil end
+        status("Notifikasi player dimute; tidak dikirim.");return true
+    end
+    if not retry and not d.isTest and not passFilter(d,tierFilter,selectedMutations,extraFilter) then
         status("Dilewati oleh filter panel: "..d.tier.." / "..d.mutation)
         return true -- mark visible popup handled; no HTTP request
     end
@@ -403,18 +541,18 @@ local function requestSend(d,retry)
     end)
     return true
 end
-label("01 / WEBHOOK CONNECTION",26,C.teal)
+label("01 / WHATSAPP GATEWAY",22,C.teal)
 local endpointBox=input("https://webhook.domainkamu.com",endpoint)
 local tokenBox=input("Sender-only token (64 hex)","")
-statusBox=label("Belum dikonfigurasi. Token tidak disimpan ke file.",86,C.teal)
-button("Simpan URL & token (lokal dalam memori)",function()
+-- Connection status stays visible in the footer of every tab.
+local saveButton=button("Simpan koneksi",function()
     if busy or pending or #publicQueue>0 then status("Selesaikan / buang antrean sebelum mengganti koneksi.",true);return end
     local e=normalizeEndpoint(endpointBox.Text);local t=trim(tokenBox.Text)
     if t=="" then t=token end
     if not e or not validToken(t) then status("URL harus HTTPS /catch; token 64 hex.",true);return end
     endpoint=e;endpointBox.Text=e;token=t;tokenBox.Text="";setAuto(false);status("Konfigurasi tersimpan di memori. Cek koneksi, lalu Test DEMO.")
 end)
-button("Cek koneksi server (tanpa kirim WA)",function()
+local healthButton=button("Cek server",function()
     local e=normalizeEndpoint(endpointBox.Text)
     if busy then status("Sedang mengirim...",true);return end
     if not e or type(requestFn)~="function" then status("Isi domain HTTPS yang valid; HTTP request harus tersedia.",true);return end
@@ -431,59 +569,76 @@ button("Cek koneksi server (tanpa kirim WA)",function()
         else status("Health check HTTP "..code.."; cek reverse proxy HTTPS.",true) end
     end)
 end)
-label("Gunakan server DEMO atau grup test. Data test akan ditandai TEST; server LIVE dapat mengirim pesan nyata.",58)
-button("Test Notification (simulasi)",function()
+pair(saveButton,healthButton)
+button("Test WhatsApp (simulasi)",function()
     setAuto(false)
     requestSend({isTest=true,player=("[TEST] "..player.Name):sub(1,40),fish="TEST - Withering Core",tier="SECRET",mutation="Arctic Frost",weight="900K kg",chance="1 in 3M"})
 end)
+label("Token hanya di memori. Test LIVE mengirim pesan nyata.",30)
+local connectionAdvanced={};fold("Pengiriman gagal",connectionAdvanced);collecting=connectionAdvanced
 button("Retry pengiriman terakhir (ID tetap)",function() requestSend(nil,true) end)
 button("Buang antrean gagal (jangan retry)",function()
     if busy then status("Masih mengirim.",true);return end
     pending=nil;setAuto(false);status("Pengiriman gagal dibuang. Auto OFF.")
 end)
 
-label("02 / NOTIFICATION FILTER (LOCAL)",28,C.teal)
+collecting=nil
+label("02 / FILTER TANGKAPAN",22,C.teal)
 local function tierToggle(tier)
-    button(tier..": ON",function(o)
-        tierFilter[tier]=not tierFilter[tier];o.Text=tier..(tierFilter[tier] and ": ON" or ": OFF")
+    return button(tier..": ON",function(o)
+        tierFilter[tier]=not tierFilter[tier];o.Text=tier..(tierFilter[tier] and ": ON" or ": OFF");o.TextColor3=tierFilter[tier] and C.green or C.muted
         status("Filter panel diperbarui. Filter server tetap berlaku.")
     end)
 end
-tierToggle("SECRET");tierToggle("FORGOTTEN")
-local mutationFilterBox=input("Mutation filter: Binary, Glitch (kosong = semua)","")
-button("Simpan filter mutation",function()
-    selectedMutations=mutationSet(mutationFilterBox.Text)
-    status(next(selectedMutations) and "Mutation filter aktif." or "Semua mutation diizinkan.")
+pair(tierToggle("SECRET"),tierToggle("FORGOTTEN"))
+local mutationFilterBox=input("Mutation: Binary, Glitch (kosong = semua)","")
+local fishFilterBox=input("Fish: Ghost Shark (kosong = semua)","")
+button("Terapkan filter",function()
+    selectedMutations=mutationSet(mutationFilterBox.Text);extraFilter.fish=fishSet(fishFilterBox.Text)
+    status("Filter diperbarui. Pisahkan nama dengan koma.")
+end,C.teal)
+local shinyFilterButton=button("Shiny only: OFF",function(o)
+    extraFilter.shiny=not extraFilter.shiny;o.Text="Shiny only: "..(extraFilter.shiny and "ON" or "OFF");o.TextColor3=extraFilter.shiny and C.green or C.text
 end)
+local bigFilterButton=button("Big only: OFF",function(o)
+    extraFilter.big=not extraFilter.big;o.Text="Big only: "..(extraFilter.big and "ON" or "OFF");o.TextColor3=extraFilter.big and C.green or C.text
+end)
+pair(shinyFilterButton,bigFilterButton)
+label("Shiny/Big disaring hanya jika tertulis pada pengumuman.",32)
 -- Separate opt-in monitor: a single listener, no polling of chat history.
-label("03 / PUBLIC CATCH MONITOR",32,C.teal)
-label("Meneruskan pengumuman tangkapan publik yang diterima client ini. Aktifkan hanya di sesi yang mengizinkan. Satu monitor aktif per gateway disarankan.",66)
+label("03 / CATCH MONITOR",22,C.teal)
 local publicOn=false;local chatConnection=nil;local publicButton
 local publicNormal=false;local acceptedCount=0;local droppedCount=0;local publicSeen={};local lastPreview="Belum ada pengumuman baru."
-local publicStatus=label("Monitor OFF | Antrean 0",70,C.teal)
+local publicStatus=label("Monitor OFF | Antrean 0",65,C.text)
 local function refreshPublic()
     if not alive then return end
-    publicStatus.Text=(publicOn and "Monitor ON" or "Monitor OFF").." | Antrean "..#publicQueue.." | Masuk "..acceptedCount.." | Penuh "..droppedCount.."\n"..lastPreview
-    if publicButton then publicButton.Text=publicOn and "PUBLIC CATCH MONITOR: ON | Stop" or "PUBLIC CATCH MONITOR: OFF | Start" end
+    publicStatus.Text=(publicOn and "Monitor ON" or "Monitor OFF").." | Antrean "..#publicQueue.." | Terdeteksi "..acceptedCount.." | Drop "..droppedCount.."\n"..lastPreview
+    floatingDot.BackgroundColor3=publicOn and C.green or C.muted
+    if publicButton then
+        publicButton.Text=publicOn and "Stop Monitor" or "Start Monitor"
+        publicButton.BackgroundColor3=publicOn and C.green or C.teal;publicButton.TextColor3=publicOn and C.dark or C.text
+    end
 end
 stopPublicMonitor=function()
     publicOn=false
     if chatConnection then chatConnection:Disconnect();chatConnection=nil end
     refreshPublic()
 end
+local monitorAdvanced={};local monitorFold=fold("Advanced",monitorAdvanced);collecting=monitorAdvanced
 button("Mutation kosong = Unknown (ubah jika sudah diverifikasi)",function(o)
     stopPublicMonitor();publicNormal=not publicNormal
     o.Text=publicNormal and "Mutation kosong = Normal" or "Mutation kosong = Unknown"
     status("Aturan mutation diperbarui. Normal hanya jika aturan game sudah diverifikasi.")
 end)
 local sampleChat=input("Tempel pengumuman untuk uji parser (tidak dikirim)","[Global]: SamplePlayer obtained a BINARY Ghost Shark (1.14K kg) with a 1 in 500K chance!",76)
-sampleChat.MultiLine=true;sampleChat.TextWrapped=true
+sampleChat.MultiLine=true;sampleChat.TextWrapped=true;sampleChat.TextTruncate=Enum.TextTruncate.None
 button("Uji parser chat (tanpa kirim WA)",function()
     local d,why=parseAnnouncement(sampleChat.Text,publicNormal)
     if not d then lastPreview="Parser: "..why;refreshPublic();return end
     lastPreview=d.player.." | "..d.fish.." | "..d.tier.." | "..d.mutation.." | "..d.weight.." | "..d.chance
     refreshPublic()
 end)
+collecting=nil
 local function enqueuePublic(message)
     if not alive or not publicOn then return end
     -- Roblox TextSource is nil for system messages, non-nil for regular player chat.
@@ -495,7 +650,8 @@ local function enqueuePublic(message)
     channel=tostring(channel):lower()
     if channel:find("whisper",1,true) or channel:find("team",1,true) or channel:find("private",1,true) then return end
     local d=parseAnnouncement(announcementText(prefix,body),publicNormal)
-    if not d or not passFilter(d,tierFilter,selectedMutations) then return end
+    if not d or mutedPlayers[playerKey(d.player)] or not passFilter(d,tierFilter,selectedMutations,extraFilter) then return end
+    d.fromPublic=true
     local now=os.clock();local fp="data:"..publicFingerprint(d);local eid=publicEventId(id);local key=eid and ("id:"..eid) or nil
     local count=0;local oldest,oldestTime
     for k,expires in pairs(publicSeen) do
@@ -516,7 +672,7 @@ local function enqueuePublic(message)
     publicQueue[#publicQueue+1]=d;acceptedCount=acceptedCount+1
     lastPreview=d.player.." | "..d.fish.." | "..d.mutation;refreshPublic()
 end
-publicButton=button("PUBLIC CATCH MONITOR: OFF | Start",function()
+publicButton=button("Start Monitor",function()
     if publicOn then stopPublicMonitor();status("Monitor dihentikan; antrean dipertahankan.");return end
     if not configured() or busy or pending then status("Simpan URL/token dan selesaikan pengiriman gagal terlebih dahulu.",true);return end
     setAuto(false)
@@ -524,6 +680,8 @@ publicButton=button("PUBLIC CATCH MONITOR: OFF | Start",function()
     if not ok then status("Event chat tidak tersedia pada runtime ini. Tidak ada hook cadangan.",true);return end
     chatConnection=connection;publicOn=true;refreshPublic();status("Monitor ON. Menunggu pengumuman baru; tidak membaca riwayat chat.")
 end,Color3.fromRGB(30,102,103))
+publicButton.LayoutOrder=monitorFold.LayoutOrder-1
+collecting=monitorAdvanced
 button("Buang antrean monitor (belum dikirim)",function()
     stopPublicMonitor();publicQueue={};refreshPublic();status("Antrean monitor dibuang; pengiriman yang sudah dimulai tidak dibatalkan.")
 end)
@@ -565,7 +723,7 @@ end)
 label("05 / VISIBLE CATCH POPUP (EXPERIMENTAL)",36,C.teal)
 label("Tangkap ikan manual lalu cari popup. Pilih path yang benar; bukan Inventory, Index, atau chat. Tidak membaca remote game.",58)
 local pathBox=input("Path relatif PlayerGui: ScreenGui/Frame",CONFIG.POPUP_PATH)
-local diagnostic=input("Hasil cari popup (path kandidat)","",90);diagnostic.MultiLine=true;diagnostic.TextWrapped=true;diagnostic.TextYAlignment=Enum.TextYAlignment.Top
+local diagnostic=input("Hasil cari popup (path kandidat)","",90);diagnostic.MultiLine=true;diagnostic.TextWrapped=true;diagnostic.TextTruncate=Enum.TextTruncate.None;diagnostic.TextYAlignment=Enum.TextYAlignment.Top
 local function isVisible(o)
     local a=o
     while a and a~=pg do
@@ -664,7 +822,122 @@ autoButton=button("AUTO: OFF | Start",function()
     absentSince=nil;setAuto(true);status("Auto ON. Popup saat ini dilewati; menunggu popup baru.")
 end,Color3.fromRGB(30,102,103))
 button("Tutup & hapus token dari panel",function() alive=false;auto=false;token="";stopPublicMonitor();publicQueue={};gui:Destroy() end)
-label("v1.2 Lite | Hanya notifikasi. Tidak autofish. Tidak memanggil remote game. Deteksi popup belum diuji live; gunakan grup pengujian.",63)
+label("Hanya notifikasi. Deteksi popup eksperimental.",32)
+collecting=nil
+-- Player tools: public server roster, official local block prompts, local notification mute.
+do
+    buildPage=3
+    local StarterGui=game:GetService("StarterGui")
+    local roster={};local blocked={};local blockKnown=false
+    local selectedId=nil;local rows={};local connections={};local lastChange="Roster siap."
+    local countLabel=label("0 player online",24,C.text)
+    local changeLabel=label(lastChange,20)
+    local search=input("Cari username / display name","")
+    local selectedLabel=label("Pilih player dari daftar di bawah.",34,C.text)
+    local refreshRoster,refreshBlocked
+    local function selectedPlayer() return selectedId and roster[selectedId] or nil end
+    local function readBlocked()
+        local ok,ids=pcall(function() return StarterGui:GetCore("GetBlockedUserIds") end)
+        if ok and type(ids)=="table" then
+            blocked={};for _,id in ipairs(ids) do if tonumber(id) then blocked[tonumber(id)]=true end end;blockKnown=true
+        else blockKnown=false end
+    end
+    local function prompt(action)
+        local target=selectedPlayer()
+        if not target or target==player or target.Parent~=Players then status("Pilih player lain yang masih berada di server.",true);return end
+        local ok=pcall(function() StarterGui:SetCore(action,target) end)
+        if ok then status("Konfirmasi tindakan di dialog resmi Roblox. Status belum berubah sampai disetujui.")
+        else status("Dialog Roblox belum tersedia. Gunakan menu People bawaan game.",true) end
+    end
+    button("Block Player (Roblox)",function() prompt("PromptBlockPlayer") end)
+    button("Unblock Player (Roblox)",function() prompt("PromptUnblockPlayer") end)
+    local muteButton=button("Mute Catch Notification",function()
+        local target=selectedPlayer()
+        if not target or target==player then status("Pilih player lain dahulu.",true);return end
+        local key=playerKey(target.Name)
+        if mutedPlayers[key] then
+            mutedPlayers[key]=nil;status("Notifikasi @"..target.Name.." diaktifkan kembali.")
+        else
+            mutedPlayers[key]=true
+            local removed=pruneMutedQueue(publicQueue,mutedPlayers)
+            if not busy and pending and pending.fromPublic and mutedPlayers[playerKey(pending.player)] then pending=nil;removed=removed+1 end
+            lastPreview="Mute @"..target.Name.." | antrean dibuang: "..removed;refreshPublic()
+            status("Notifikasi @"..target.Name.." dimute di client ini. Pesan yang sudah dikirim tidak ditarik.")
+        end
+        refreshRoster()
+    end)
+    local mutedLabel=label("Muted: 0",54)
+    button("Unmute semua notifikasi lokal",function()
+        for key in pairs(mutedPlayers) do mutedPlayers[key]=nil end
+        refreshRoster();status("Mute list lokal dikosongkan.")
+    end)
+    button("Refresh Player List",function()
+        roster={};for _,p in ipairs(Players:GetPlayers()) do roster[p.UserId]=p end
+        readBlocked();refreshRoster();status("Daftar player diperbarui.")
+    end)
+    local rosterTitle=label("PLAYER LIST",22,C.text)
+    local listFrame=Instance.new("Frame");listFrame.BackgroundTransparency=1;add(listFrame,38)
+    -- Roster first; action controls remain below it in the same scroll area.
+    local afterSearch=search.LayoutOrder
+    rosterTitle.LayoutOrder=afterSearch+1
+    listFrame.LayoutOrder=afterSearch+2
+    selectedLabel.LayoutOrder=afterSearch+3
+    -- Move existing action controls after the roster; all original callbacks are retained.
+    for _,child in ipairs(pages[3]:GetChildren()) do
+        if child:IsA("GuiObject") and child~=rosterTitle and child~=listFrame and child~=selectedLabel and child.LayoutOrder>afterSearch then child.LayoutOrder=child.LayoutOrder+100 end
+    end
+    local layout=Instance.new("UIListLayout");layout.Padding=UDim.new(0,6);layout.SortOrder=Enum.SortOrder.LayoutOrder;layout.Parent=listFrame
+    refreshRoster=function()
+        if not alive then return end
+        local target=selectedPlayer()
+        if selectedId and not target then selectedId=nil end
+        local total=0;local visible={};local needle=playerKey(search.Text)
+        for _,p in pairs(roster) do
+            total=total+1
+            if playerKey(p.Name):find(needle,1,true) or playerKey(p.DisplayName):find(needle,1,true) then visible[#visible+1]=p end
+        end
+        table.sort(visible,function(a,b) if a==player then return b~=player elseif b==player then return false end;return a.Name:lower()<b.Name:lower() end)
+        countLabel.Text=total.." player online | "..#visible.." ditampilkan"
+        changeLabel.Text=lastChange
+        for _,row in ipairs(rows) do row:Destroy() end;rows={}
+        for i,p in ipairs(visible) do
+            local id=p.UserId;local suffix=p==player and " | YOU" or ""
+            if blocked[id] and blockKnown then suffix=suffix.." | BLOCKED" end
+            if mutedPlayers[playerKey(p.Name)] then suffix=suffix.." | MUTED" end
+            local row=textObject("TextButton",listFrame,p.DisplayName.."\n@"..p.Name..suffix,12,true)
+            row.Size=UDim2.new(1,0,0,46);row.LayoutOrder=i;row.BackgroundTransparency=0;row.BackgroundColor3=id==selectedId and C.teal or C.surface;row.TextColor3=C.text;row.TextXAlignment=Enum.TextXAlignment.Left;row.TextWrapped=true;round(row,8);padding(row,10,8,2,2);rows[#rows+1]=row
+            row.Activated:Connect(function() if alive and roster[id] then selectedId=id;refreshRoster() end end)
+        end
+        if #visible==0 then local row=textObject("TextLabel",listFrame,"Tidak ada player yang cocok.",12,false);row.Size=UDim2.new(1,0,0,38);rows[1]=row end
+        listFrame.Size=UDim2.new(1,-5,0,math.max(38,#visible*52-6))
+        if target then
+            local state=not blockKnown and "Unknown" or (blocked[target.UserId] and "Blocked" or "Not blocked")
+            selectedLabel.Text=target.DisplayName.." | @"..target.Name.."\nRoblox: "..state..(target==player and " | YOU" or "")
+            muteButton.Text=mutedPlayers[playerKey(target.Name)] and "Unmute Catch Notification" or "Mute Catch Notification"
+        else selectedLabel.Text="Pilih player dari daftar di bawah.";muteButton.Text="Mute Catch Notification" end
+        local names={};for key in pairs(mutedPlayers) do names[#names+1]=key end;table.sort(names)
+        local summary=table.concat(names,", ");if #summary>180 then summary=summary:sub(1,177).."..." end
+        mutedLabel.Text="Muted lokal: "..#names..(#names>0 and "\n"..summary or "")
+    end
+    refreshBlocked=function() readBlocked();refreshRoster() end
+    -- Connect only to documented public APIs; no polling or hidden game remotes.
+    for _,p in ipairs(Players:GetPlayers()) do roster[p.UserId]=p end
+    connections[#connections+1]=Players.PlayerAdded:Connect(function(p) roster[p.UserId]=p;lastChange="JOIN | @"..p.Name;refreshRoster() end)
+    connections[#connections+1]=Players.PlayerRemoving:Connect(function(p) roster[p.UserId]=nil;lastChange="LEAVE | @"..p.Name;refreshRoster() end)
+    connections[#connections+1]=search:GetPropertyChangedSignal("Text"):Connect(refreshRoster)
+    for _,eventName in ipairs({"PlayerBlockedEvent","PlayerUnblockedEvent"}) do
+        local ok,event=pcall(function() return StarterGui:GetCore(eventName) end)
+        if ok and event then
+            local connected,conn=pcall(function() return event.Event:Connect(refreshBlocked) end)
+            if connected then connections[#connections+1]=conn end
+        end
+    end
+    local function cleanupPlayers() for _,conn in ipairs(connections) do conn:Disconnect() end;connections={} end
+    gui.Destroying:Connect(cleanupPlayers);stop.Event:Connect(cleanupPlayers)
+    refreshBlocked()
+    local info=label("Block: dialog resmi Roblox. Mute: hanya notifikasi lokal.",34);info.LayoutOrder=order+200
+end
+
 if configured() then status("Konfigurasi awal tersedia. Test DEMO terlebih dahulu.") end
 
 -- Monitor only the user-calibrated, visible popup. No broad scanning in background.
