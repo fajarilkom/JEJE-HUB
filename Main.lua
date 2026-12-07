@@ -1,4 +1,4 @@
--- JEJE WEBHOOK | Fish It catch notification companion v2.2 Blue Glass | Automatic local player catches
+-- JEJE WEBHOOK | Fish It catch notification companion v2.5 Blue Glass | Automatic local player catches
 -- Protocol matched to JEJE Collection v1.0.0 Pterodactyl Lite (POST /catch; GET /healthz).
 -- No autofishing, game remote calls, private game hooks, or anti-cheat bypass.
 -- Only use with sessions and data you are authorized to access.
@@ -119,6 +119,7 @@ local MUTATIONS = {
     "Cupid",
     "Disco",
     "Noob",
+    "Birthday",
 }
 
 local function trim(v)
@@ -215,11 +216,17 @@ local function parseAnnouncement(raw,mode)
     if not fields then return nil,why end
     local who,item,weight,chance=fields.player,fields.item,fields.weight,fields.chance
     local lower=item:lower()
-    local chosen,prefix
+    local chosen,prefix,chosenExact
     for _,entry in ipairs(CATALOG) do
         local name=entry.name:lower()
         if lower==name or (#lower>#name and lower:sub(-#name)==name and lower:sub(-#name-1,-#name-1)==" ") then
-            if not chosen or #entry.name>#chosen.name then chosen=entry;prefix=trim(item:sub(1,#item-#entry.name)) end
+            -- Preserve the game's case distinction: GHOST Worm Fish is a
+            -- mutation of Worm Fish, whereas Ghost Worm Fish is a fish name.
+            -- Prefer an exact-case suffix, then the longest match within it.
+            local exact=item:sub(-#entry.name)==entry.name
+            if not chosen or (exact and not chosenExact) or (exact==chosenExact and #entry.name>#chosen.name) then
+                chosen=entry;chosenExact=exact;prefix=trim(item:sub(1,#item-#entry.name))
+            end
         end
     end
     if not chosen then return nil,"Fish not in catalog" end
@@ -239,8 +246,19 @@ local function parseAnnouncement(raw,mode)
     local mutation
     if prefix=="" then mutation="Unknown"
     else
+        if #prefix>48 or not prefix:match("^[%w][%w '%-]*$") then return nil,"Invalid mutation prefix" end
         for _,m in ipairs(MUTATIONS) do if mutationKey(m)==mutationKey(prefix) then mutation=m;break end end
-        if not mutation then return nil,"Unrecognized mutation prefix" end
+        if not mutation then
+            -- New mutations in public catch notices use uppercase labels (e.g. BIRTHDAY).
+            -- Preserve the label instead of requiring a static mutation whitelist.
+            -- A conservative shape check avoids interpreting arbitrary title-case
+            -- fish-name prefixes as mutations. Match only known catalog fish above.
+            -- Limit to the gateway's 48-character mutation field.
+            if #prefix>48 or not prefix:match("^[A-Z0-9][A-Z0-9 '%-]*$") or not prefix:find("[A-Z]") then
+                return nil,"Unknown mutation / fish prefix"
+            end
+            mutation=prefix
+        end
     end
     return {player=who,fish=chosen.name,tier=tier,mutation=mutation,weight=weight,chance="1 in "..chance:gsub("%s+", ""),location="N/A",shiny=shiny,big=big}
 end
@@ -270,7 +288,7 @@ local function channelKey(channel)
 end
 local function isHere(channel)
     local key=channelKey(channel)
-    return key=="here" or key=="chathere" or key=="herechat"
+    return key=="here" or key=="chathere" or key=="herechat" or key=="disini"
         or key=="server" or key=="serveralerts" or key=="serverchat" or key=="local"
         or key=="localalerts" or key=="localchat" or key=="public" or key=="publicchat"
 end
@@ -305,7 +323,7 @@ local function isGlobalChannel(channel)
 end
 local function excludedMetadata(metadata,mode)
     local m=tostring(metadata or ""):lower()
-    for _,tag in ipairs({"friend","whisper","private","team","direct"}) do
+    for _,tag in ipairs({"friend","whisper","private","team","direct","teman"}) do
         if m:find(tag,1,true) then return true end
     end
     return mode~="global" and m:find("global",1,true)~=nil or false
@@ -417,7 +435,7 @@ local frame=Instance.new("Frame");frame.Name="Panel";frame.Size=UDim2.new(.90,0,
 local limit=Instance.new("UISizeConstraint");limit.MaxSize=Vector2.new(370,350);limit.Parent=frame
 local mark=textObject("TextLabel",frame,"J",22,true);mark.Position=UDim2.fromOffset(10,8);mark.Size=UDim2.fromOffset(32,32);mark.BackgroundTransparency=0;mark.BackgroundColor3=C.raised;round(mark,9);stroke(mark,C.teal)
 local header=textObject("TextLabel",frame,"JEJE WEBHOOK",15,true);header.Position=UDim2.fromOffset(50,6);header.Size=UDim2.new(1,-144,0,20);header.TextXAlignment=Enum.TextXAlignment.Left;header.TextTruncate=Enum.TextTruncate.AtEnd
-local subtitle=textObject("TextLabel",frame,"FISH IT / LITE 2.2",10,false);subtitle.Position=UDim2.fromOffset(50,25);subtitle.Size=UDim2.new(1,-144,0,14);subtitle.TextColor3=C.muted;subtitle.TextXAlignment=Enum.TextXAlignment.Left;subtitle.TextTruncate=Enum.TextTruncate.AtEnd
+local subtitle=textObject("TextLabel",frame,"FISH IT / LITE 2.5",10,false);subtitle.Position=UDim2.fromOffset(50,25);subtitle.Size=UDim2.new(1,-144,0,14);subtitle.TextColor3=C.muted;subtitle.TextXAlignment=Enum.TextXAlignment.Left;subtitle.TextTruncate=Enum.TextTruncate.AtEnd
 local mini=textObject("TextButton",frame,"-",22,true);mini.Size=UDim2.fromOffset(34,32);mini.Position=UDim2.new(1,-82,0,8);mini.BackgroundTransparency=0;mini.BackgroundColor3=C.surface;round(mini,9);stroke(mini)
 local close=textObject("TextButton",frame,"×",20,true);close.Name="Close";close.Size=UDim2.fromOffset(34,32);close.Position=UDim2.new(1,-44,0,8);close.BackgroundTransparency=.10;close.BackgroundColor3=C.surface;close.TextColor3=C.red;round(close,9);stroke(close)
 close.Activated:Connect(function()
@@ -691,22 +709,34 @@ stopPublicMonitor=function()
 end
 local function enqueuePublic(message,channelHint)
     if not alive or not publicOn then return end
-    -- Only the documented public TextChatService/TextChannel events are used.
-    local ok,source,channel,prefix,body,id,metadata=pcall(function()
-        return message.TextSource,message.TextChannel and message.TextChannel.Name or channelHint or "",message.PrefixText,message.Text,message.MessageId,message.Metadata
-    end)
-    if not ok then return end
-    -- API is a callback counter, not a catch counter. No player chat text is recorded.
+    -- Count callbacks before reading properties; property errors must not look like no events.
+    -- Only official public chat events; never log or forward ordinary/private chat.
     apiEvents=apiEvents+1
     local function refreshDiagnostic()
         local now=os.clock()
         if now-lastDiagnosticRefresh>=0.5 then lastDiagnosticRefresh=now;refreshPublic() end
     end
+    local ok,source,channel,prefix,body,id,metadata=pcall(function()
+        return message.TextSource,message.TextChannel and message.TextChannel.Name or channelHint or "",message.PrefixText,message.Text,message.MessageId,message.Metadata
+    end)
+    if not ok then lastPreview="Event masuk; properti chat tidak terbaca.";refreshPublic();return end
     if not diagnosticChannel(channel,metadata,source~=nil) then refreshDiagnostic();return end
     systemEvents=systemEvents+1
-    if not eligibleSource(channel,prefix,body,metadata,source~=nil,"here") then refreshDiagnostic();return end
-    local text=announcementText(prefix,body,"here")
-    if not text or not catchFields(text,"here") then refreshDiagnostic();return end
+    local text,why=announcementText(prefix,body,"here")
+    local fields,fieldError
+    if text then fields,fieldError=catchFields(text,"here") end
+    if not fields then
+        -- Only show generic parser reasons for catch-shaped system announcements.
+        if chatPlain(body):lower():find("obtained%s+an?%s+") then
+            lastPreview="Parser: "..tostring(why or fieldError or "Format tidak dikenal")
+            refreshPublic()
+        else refreshDiagnostic() end
+        return
+    end
+    if not eligibleSource(channel,prefix,body,metadata,source~=nil,"here") then
+        lastPreview="Kanal ditolak: "..(trim(channel)=="" and "(kosong)" or trim(channel):sub(1,36))
+        refreshPublic();return
+    end
     local receivedKey=publicEventId(id)
     local nowEvent=os.clock()
     if not receivedKey then receivedKey="raw:"..text end
@@ -750,7 +780,7 @@ startPublicMonitor=function()
     if not alive or publicOn then return end
     if not configured() or busy or pending then status("Simpan koneksi atau selesaikan pengiriman gagal dahulu.",true);return end
     local service=game:GetService("TextChatService")
-    publicOn=true;lastPreview="Menunggu tangkapan player satu server."
+    publicOn=true;lastPreview="Menunggu event tangkapan satu server."
     apiEvents=0;systemEvents=0;lastDiagnosticRefresh=-100
     local function attachChannel(obj)
         if not publicOn or not obj:IsA("TextChannel") or channelConnections[obj] then return end
@@ -779,7 +809,7 @@ startPublicMonitor=function()
     if not serviceOK and next(channelConnections)==nil then
         stopPublicMonitor();status("Event publik tidak tersedia. Tidak ada data dikirim.",true);return
     end
-    refreshPublic();status("Monitor otomatis aktif. Hanya tangkapan publik player satu server.")
+    refreshPublic();status("Monitor aktif. Event 0 berarti belum ada callback chat.")
 end
 publicButton=button("Start Monitor",function()
     if publicOn then stopPublicMonitor();status("Monitor dihentikan; antrean dipertahankan.");return end
