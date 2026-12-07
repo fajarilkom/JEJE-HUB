@@ -1,4 +1,4 @@
--- JEJE WEBHOOK | Fish It catch notification companion v1.8 Blue Glass | Here Only
+-- JEJE WEBHOOK | Fish It catch notification companion v2.2 Blue Glass | Automatic local player catches
 -- Protocol matched to JEJE Collection v1.0.0 Pterodactyl Lite (POST /catch; GET /healthz).
 -- No autofishing, game remote calls, private game hooks, or anti-cheat bypass.
 -- Only use with sessions and data you are authorized to access.
@@ -7,11 +7,6 @@ local CONFIG = {
     ENDPOINT = "https://jejehub.nekohost.id/catch", -- public gateway URL; no secret bundled
     ICON_IMAGE = "",         -- optional approved Roblox image asset: rbxassetid://123; default J mark
     TOKEN = "",              -- sender-only token, NEVER the admin token
-    POPUP_PATH = "",         -- PlayerGui-relative path, e.g. ExampleGui/ExampleFrame (not a real Fish It path)
-    USE_CATALOG_TIER = false,   -- candidate catalog is not authoritative; verify during calibration
-    ASSUME_NORMAL = false,     -- enable only if verified that absent mutation means Normal
-    ACCEPT_UNTAGGED_PUBLIC = true, -- Here catch messages do not contain a scope prefix
-    HERE_CHANNEL = "Here", -- exact internal channel name; verify in Advanced if different from visible tab
 }
 local CATALOG = {
     {name="Midnight Blue Wildes Shark",tier="SECRET"},
@@ -129,30 +124,6 @@ local MUTATIONS = {
 local function trim(v)
     return (tostring(v or ""):gsub("^%s+", ""):gsub("%s+$", ""))
 end
-local function plain(v)
-    return trim(tostring(v or ""):gsub("<[^>]*>", " "):gsub("%s+", " "))
-end
-local function containsName(text, name)
-    local a,b = text:find(name:lower(),1,true)
-    while a do
-        local before = a > 1 and text:sub(a-1,a-1) or ""
-        local after = text:sub(b+1,b+1)
-        if not before:match("[%w]") and not after:match("[%w]") then return a,b end
-        a,b=text:find(name:lower(),b+1,true)
-    end
-end
-local function findFish(text)
-    local lower=text:lower()
-    local chosen,first,last
-    for _,entry in ipairs(CATALOG) do
-        local a,b=containsName(lower,entry.name)
-        if a then
-            if not chosen then chosen,first,last=entry,a,b
-            elseif not (a>=first and b<=last) then return nil,"Lebih dari satu nama ikan" end
-        end
-    end
-    return chosen
-end
 local function validTier(tier)
     tier=trim(tier):upper()
     if tier=="FORGOTTON" then tier="FORGOTTEN" end
@@ -161,54 +132,6 @@ end
 local function globalTag(v)
     local t=tostring(v or ""):lower():gsub("<[^>]*>", "")
     return t:find("%[%s*global%s*%]")~=nil or t:find("%[%s*global%s+alerts?%s*%]")~=nil
-end
-local function parsePopup(lines, useCatalog, assumeNormal)
-    -- The calibrated personal popup must never be a labeled global announcement.
-    for _,line in ipairs(lines) do if globalTag(line) then return nil,"Global notification ignored" end end
-    local clean={}
-    for _,v in ipairs(lines) do
-        local s=plain(v)
-        if s~="" then clean[#clean+1]=s end
-    end
-    local text=table.concat(clean,"\n")
-    local fish,why=findFish(text)
-    if not fish then return nil,why or "Nama ikan tidak terdeteksi" end
-    local chance=text:match("1%s+[iI][nN]%s+([%d][%d,%.]*%s*[kKmMbBtT]?)")
-        or text:match("1%s*/%s*([%d][%d,%.]*%s*[kKmMbBtT]?)")
-    local weight=text:match("([%d][%d,%.]*%s*[kKmMbBtT]?%s*[kK][gG])")
-    if not chance or not weight then return nil,"Chance / weight belum lengkap" end
-    local tier,mutation,location,shiny,big,explicitTier
-    for _,line in ipairs(clean) do
-        local lower=line:lower()
-        local explicit=lower:match("^tier%s*:%s*(.+)$") or lower:match("^rarity%s*:%s*(.+)$")
-        local t=validTier(explicit or lower)
-        if (explicit and not t) or lower=="common" or lower=="uncommon" or lower=="rare" or lower=="epic" or lower=="legendary" or lower=="mythic" then return nil,"Rarity bukan Secret/Forgotten" end
-        if t then
-            if tier and tier~=t then return nil,"Rarity konflik" end
-            tier=t; explicitTier=true
-        end
-        local raw=line:match("^[Mm][Uu][Tt][Aa][Tt][Ii][Oo][Nn]%s*:%s*(.+)$")
-        if raw then mutation=trim(raw) end
-        if not mutation then
-            for _,m in ipairs(MUTATIONS) do
-                if lower==m:lower() then mutation=m;break end
-            end
-        end
-        location=location or line:match("^[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]%s*:%s*(.+)$")
-        if lower=="shiny" or lower=="shiny: yes" or lower=="shiny: true" then shiny=true end
-        if lower=="big" or lower=="big: yes" or lower=="big: true" then big=true end
-    end
-    if not tier and useCatalog then tier=validTier(fish.tier) end
-    if not tier then return nil,"Rarity tidak terlihat / belum ada di katalog" end
-    if explicitTier and validTier(fish.tier) and tier~=fish.tier then
-        return nil,"Rarity popup berbeda dengan katalog; isi manual"
-    end
-    local d={fish=fish.name,tier=tier,weight=trim(weight),chance="1 in "..chance:gsub("%s+",""),location=location,shiny=shiny,big=big}
-    d.mutation=mutation or (assumeNormal and "Normal" or nil)
-    d.inferredTier=not explicitTier
-    d.inferredNormal=not mutation and assumeNormal or false
-    if not d.mutation then return d,"Mutation tidak terlihat; isi manual" end
-    return d
 end
 local function validEndpoint(url)
     local authority=trim(url):match("^https://([^/]+)/catch$")
@@ -261,24 +184,23 @@ end
 local function validToken(token)
     return #token==64 and token:match("^[0-9a-f]+$")~=nil
 end
-local function fingerprint(d)
-    return table.concat({d.fish or "",d.tier or "",d.mutation or "",d.weight or "",d.chance or "",d.location or "",tostring(d.shiny),tostring(d.big)},"|")
-end
--- Current-server public system catch announcements only. No private chat, inventory, or game remote hooks.
+-- Public system catch announcements only. No private chat, inventory, or game remote hooks.
 local function chatPlain(v)
     return trim(tostring(v or ""):gsub("<[^>]*>", ""):gsub("&nbsp;", " "):gsub("%s+", " "))
 end
-local function catchFields(raw)
+local function catchFields(raw,mode)
     local text=chatPlain(raw)
     if #text>600 then return nil,"Announcement too long" end
-    if globalTag(text) then return nil,"Global ignored" end
-    local scope,body=text:match("^%[%s*([%a]+)%s*%]%s*:?%s*(.+)$")
+    mode=mode or "here"
+    if globalTag(text) and mode~="global" then return nil,"Global ignored" end
+    local scope,body=text:match("^%[%s*([%a%s]+)%s*%]%s*:?%s*(.+)$")
     if scope then
-        scope=scope:lower()
-        if scope~="server" and scope~="public" and scope~="local" and scope~="here" then return nil,"Not a server/public announcement" end
+        scope=trim(scope):lower():gsub("%s+"," ")
+        if mode=="global" then
+            if scope~="global" and scope~="global alerts" and scope~="global alert" then return nil,"Not a global announcement" end
+        elseif scope~="server" and scope~="public" and scope~="local" and scope~="here" then return nil,"Not a server/public announcement" end
     else
         if text:sub(1,1)=="[" then return nil,"Unknown announcement scope" end
-        if not CONFIG.ACCEPT_UNTAGGED_PUBLIC then return nil,"Missing server/public scope" end
         body=text
     end
     local who,item,weight,chance=body:match("^(.+)%s+[oO]btained%s+an?%s+(.+)%s+%(([%d][%d,%.]*%s*[kKmMbBtT]?%s*[kK][gG])%)%s+with%s+a%s+1%s+in%s+([%d][%d,%.]*%s*[kKmMbBtT]?)%s+chance!?$")
@@ -288,8 +210,8 @@ local function catchFields(raw)
     if #who>40 or not who:match("^[%w_][%w_ %-]*$") or #item>110 or #weight>32 or #chance>27 then return nil,"Invalid public catch fields" end
     return {player=who,item=item,weight=weight,chance=chance}
 end
-local function parseAnnouncement(raw, normalIfAbsent)
-    local fields,why=catchFields(raw)
+local function parseAnnouncement(raw,mode)
+    local fields,why=catchFields(raw,mode)
     if not fields then return nil,why end
     local who,item,weight,chance=fields.player,fields.item,fields.weight,fields.chance
     local lower=item:lower()
@@ -315,22 +237,24 @@ local function parseAnnouncement(raw, normalIfAbsent)
     end
     prefix=table.concat(mutationWords," ")
     local mutation
-    if prefix=="" then mutation=normalIfAbsent and "Normal" or "Unknown"
+    if prefix=="" then mutation="Unknown"
     else
         for _,m in ipairs(MUTATIONS) do if mutationKey(m)==mutationKey(prefix) then mutation=m;break end end
         if not mutation then return nil,"Unrecognized mutation prefix" end
     end
     return {player=who,fish=chosen.name,tier=tier,mutation=mutation,weight=weight,chance="1 in "..chance:gsub("%s+", ""),location="N/A",shiny=shiny,big=big}
 end
-local function announcementText(prefix,text)
+local function announcementText(prefix,text,mode)
+    mode=mode or "here"
     local body,p=chatPlain(text),chatPlain(prefix)
-    -- Reject global markers in either part BEFORE choosing the displayed text.
-    if globalTag(p) or globalTag(body) then return nil,"Global ignored" end
+    if mode~="global" and (globalTag(p) or globalTag(body)) then return nil,"Global ignored" end
     if p:sub(1,1)=="[" then
-        local scope=p:match("^%[%s*([%a]+)%s*%]%s*:?$")
+        local scope=p:match("^%[%s*([%a%s]+)%s*%]%s*:?$")
         if not scope then return nil,"Unknown prefix" end
-        scope=scope:lower()
-        if scope~="server" and scope~="public" and scope~="local" and scope~="here" then return nil,"Non-public prefix" end
+        scope=trim(scope):lower():gsub("%s+"," ")
+        if mode=="global" then
+            if scope~="global" and scope~="global alerts" and scope~="global alert" then return nil,"Non-global prefix" end
+        elseif scope~="server" and scope~="public" and scope~="local" and scope~="here" then return nil,"Non-public prefix" end
         if body:sub(1,1)=="[" then return body end
         return p.." "..body
     end
@@ -341,39 +265,89 @@ local function announcementText(prefix,text)
     end
     return body
 end
-local function validHereChannel(value)
-    local name=trim(value)
-    if #name==0 or #name>80 or not name:match("^[%w_ .%-]+$") then return false end
-    local compact=name:lower():gsub("[^%w]", "")
-    if compact=="" then return false end
-    for _,word in ipairs({"global","friend","whisper","private","team","direct","system"}) do
-        if compact:find(word,1,true) then return false end
+local function channelKey(channel)
+    return trim(channel):lower():gsub("[%s_%-]+", "")
+end
+local function isHere(channel)
+    local key=channelKey(channel)
+    return key=="here" or key=="chathere" or key=="herechat"
+        or key=="server" or key=="serveralerts" or key=="serverchat" or key=="local"
+        or key=="localalerts" or key=="localchat" or key=="public" or key=="publicchat"
+end
+local function isSharedPublicChannel(channel)
+    local key=channelKey(channel)
+    return key=="rbxgeneral" or key=="rbxsystem"
+end
+local function explicitLocalTag(value)
+    local v=chatPlain(value):lower()
+    local scope=v:match("^%[%s*([%a%s]+)%s*%]")
+    scope=trim(scope)
+    return scope=="here" or scope=="server" or scope=="local" or scope=="public"
+end
+-- Resolve only public roster aliases; ambiguous display names are never forwarded.
+local function rosterAliases(players)
+    local roster={}
+    local function add(alias,username)
+        local key=trim(alias):lower()
+        if key=="" then return end
+        if roster[key]==nil then roster[key]=username
+        elseif roster[key]~=username then roster[key]=false end
     end
+    for _,p in ipairs(players) do
+        add(p.Name,p.Name)
+        add(p.DisplayName,p.Name)
+    end
+    return roster
+end
+local function isGlobalChannel(channel)
+    local key=channelKey(channel)
+    return key=="global" or key=="globalalerts" or key=="globalalert"
+end
+local function excludedMetadata(metadata,mode)
+    local m=tostring(metadata or ""):lower()
+    for _,tag in ipairs({"friend","whisper","private","team","direct"}) do
+        if m:find(tag,1,true) then return true end
+    end
+    return mode~="global" and m:find("global",1,true)~=nil or false
+end
+local function diagnosticChannel(channel,metadata,hasSource)
+    if hasSource or excludedMetadata(metadata,"global") or excludedMetadata(channel,"global") then return false end
+    local name=trim(channel):lower()
+    if name:find("party",1,true) or tostring(metadata or ""):lower():find("party",1,true) then return false end
     return true
 end
-local function channelMatches(channel,hereChannel)
-    return validHereChannel(channel) and validHereChannel(hereChannel) and trim(channel):lower()==trim(hereChannel):lower()
+-- Automatic local-player policy. Public system messages on known public channels
+-- may have no scope label. The live roster check below is mandatory for all catches.
+-- A scope-less message on a shared channel cannot prove the origin server, but
+-- the named catcher must be present in this server. Explicit Global is always rejected.
+local function localMetadata(value)
+    local key=channelKey(value)
+    return key=="here" or key=="server" or key=="local" or key=="public"
+        or key=="herecatch" or key=="servercatch" or key=="localcatch"
 end
--- Only identify the internal channel from eligible system catch-shaped messages.
--- Lower rarity catches can help diagnose channel naming, but are never counted or sent.
-local function observeHere(prefix,body,channel,metadata,hasSource,roster)
-    if hasSource then return nil,"Player-written chat ignored" end
-    if not validHereChannel(channel) then return nil,"Non-local channel ignored" end
-    if tostring(metadata or ""):lower():find("global",1,true) then return nil,"Global metadata ignored" end
-    local text,why=announcementText(prefix,body)
+local function eligibleSource(channel,prefix,body,metadata,hasSource,mode)
+    if mode=="global" then return false end
+    if not diagnosticChannel(channel,metadata,hasSource) or excludedMetadata(metadata,"here") then return false end
+    if globalTag(prefix) or globalTag(body) or isGlobalChannel(channel)
+        or trim(channel):lower():find("global",1,true) then return false end
+    if isHere(channel) or isSharedPublicChannel(channel) then return true end
+    -- Accept a renamed/missing channel only when the game explicitly marks it local.
+    return explicitLocalTag(prefix) or explicitLocalTag(body) or localMetadata(metadata)
+end
+local function parseServerMessage(prefix,body,channel,metadata,hasSource,roster,mode)
+    mode="here"
+    if not eligibleSource(channel,prefix,body,metadata,hasSource,mode) then return nil,"Sumber bukan "..mode.." / bukan pesan sistem publik" end
+    local text,why=announcementText(prefix,body,mode)
     if not text then return nil,why end
-    local fields,err=catchFields(text)
+    local fields,err=catchFields(text,mode)
     if not fields then return nil,err end
-    local username=roster[trim(fields.player):lower()]
-    if type(username)~="string" or username=="" then return nil,"Player not in current server" end
-    return text,username
-end
-local function parseServerMessage(prefix,body,channel,metadata,hasSource,roster,normalIfAbsent,hereChannel)
-    if not channelMatches(channel,hereChannel or CONFIG.HERE_CHANNEL) then return nil,"Channel is not confirmed Here" end
-    local text,username=observeHere(prefix,body,channel,metadata,hasSource,roster)
-    if not text then return nil,username end
-    local d,err=parseAnnouncement(text,normalIfAbsent)
-    if not d then return nil,err end
+    local username=fields.player
+    if mode=="here" then
+        username=roster[trim(fields.player):lower()]
+        if type(username)~="string" or username=="" then return nil,"Player tidak ditemukan / nama ambigu" end
+    end
+    local d,parseErr=parseAnnouncement(text,mode)
+    if not d then return nil,parseErr end
     d.player=username
     return d
 end
@@ -394,7 +368,7 @@ local function pruneMutedQueue(queue,muted)
     return count
 end
 -- Pure parser interface for offline tests. Not reached in Roblox.
-if not game then return {playerKey=playerKey,pruneMutedQueue=pruneMutedQueue,parsePopup=parsePopup,validEndpoint=validEndpoint,validToken=validToken,fingerprint=fingerprint,normalizeEndpoint=normalizeEndpoint,mutationSet=mutationSet,passFilter=passFilter,fishSet=fishSet,parseAnnouncement=parseAnnouncement,announcementText=announcementText,parseServerMessage=parseServerMessage,observeHere=observeHere,validHereChannel=validHereChannel,channelMatches=channelMatches,publicFingerprint=publicFingerprint,publicEventId=publicEventId} end
+if not game then return {playerKey=playerKey,pruneMutedQueue=pruneMutedQueue,validEndpoint=validEndpoint,validToken=validToken,normalizeEndpoint=normalizeEndpoint,mutationSet=mutationSet,passFilter=passFilter,fishSet=fishSet,parseAnnouncement=parseAnnouncement,announcementText=announcementText,parseServerMessage=parseServerMessage,isHere=isHere,isGlobalChannel=isGlobalChannel,eligibleSource=eligibleSource,rosterAliases=rosterAliases,publicFingerprint=publicFingerprint,publicEventId=publicEventId} end
 
 local Players=game:GetService("Players")
 local HttpService=game:GetService("HttpService")
@@ -411,17 +385,24 @@ end
 local gui=Instance.new("ScreenGui")
 gui.Name="JEJE_Webhook_v1";gui.ResetOnSpawn=false;gui.DisplayOrder=120;gui.Parent=pg
 local stop=Instance.new("BindableEvent");stop.Name="Stop";stop.Parent=gui
-local alive=true;local auto=false;local busy=false;local pending=nil;local lastAttempt=-100;local lastCompleted=-100
-local stopPublicMonitor
+local alive=true;local busy=false;local pending=nil;local lastAttempt=-100;local lastCompleted=-100
+local stopPublicMonitor,startPublicMonitor
 local publicQueue={}
 local mutedPlayers={}
 local endpoint=normalizeEndpoint(CONFIG.ENDPOINT) or "";local token=CONFIG.TOKEN
 local tierFilter={SECRET=true,FORGOTTEN=true};local selectedMutations={};local extraFilter={fish={},shiny=false,big=false}
-local calibratedPath=nil;local calibratedPolicy=nil;local lastFingerprint=nil;local absentSince=nil
-local inferredTier=CONFIG.USE_CATALOG_TIER;local assumeNormal=CONFIG.ASSUME_NORMAL
-local statusBox,autoButton
-stop.Event:Connect(function() alive=false;auto=false;token="";if stopPublicMonitor then stopPublicMonitor() end end)
-gui.Destroying:Connect(function() alive=false;auto=false;token="";if stopPublicMonitor then stopPublicMonitor() end end)
+local statusBox
+local cleanupHooks={}
+local function shutdown()
+    if not alive then return end
+    alive=false;token="";pending=nil
+    for i=#publicQueue,1,-1 do publicQueue[i]=nil end
+    if stopPublicMonitor then stopPublicMonitor() end
+    for _,cleanup in ipairs(cleanupHooks) do pcall(cleanup) end
+    cleanupHooks={}
+end
+stop.Event:Connect(shutdown)
+gui.Destroying:Connect(shutdown)
 
 -- Compact blue glass shell: native Roblox GUI; no external UI library.
 local C={bg=Color3.fromRGB(7,24,54),surface=Color3.fromRGB(18,49,86),raised=Color3.fromRGB(20,66,112),line=Color3.fromRGB(51,105,166),text=Color3.fromRGB(237,247,255),muted=Color3.fromRGB(165,195,227),teal=Color3.fromRGB(29,157,242),green=Color3.fromRGB(81,223,164),red=Color3.fromRGB(255,145,145),dark=Color3.fromRGB(7,26,54)}
@@ -435,9 +416,15 @@ local root=Instance.new("Frame");root.Name="SafeArea";root.BackgroundTransparenc
 local frame=Instance.new("Frame");frame.Name="Panel";frame.Size=UDim2.new(.90,0,.88,0);frame.Position=UDim2.fromScale(.5,.5);frame.AnchorPoint=Vector2.new(.5,.5);frame.BackgroundColor3=C.bg;frame.BackgroundTransparency=.16;frame.BorderSizePixel=0;frame.ClipsDescendants=true;frame.Parent=root;round(frame,13);local border=stroke(frame,C.teal,1.4);border.Transparency=.15
 local limit=Instance.new("UISizeConstraint");limit.MaxSize=Vector2.new(370,350);limit.Parent=frame
 local mark=textObject("TextLabel",frame,"J",22,true);mark.Position=UDim2.fromOffset(10,8);mark.Size=UDim2.fromOffset(32,32);mark.BackgroundTransparency=0;mark.BackgroundColor3=C.raised;round(mark,9);stroke(mark,C.teal)
-local header=textObject("TextLabel",frame,"JEJE WEBHOOK",15,true);header.Position=UDim2.fromOffset(50,6);header.Size=UDim2.new(1,-112,0,20);header.TextXAlignment=Enum.TextXAlignment.Left;header.TextTruncate=Enum.TextTruncate.AtEnd
-local subtitle=textObject("TextLabel",frame,"FISH IT  /  LITE 1.8",10,false);subtitle.Position=UDim2.fromOffset(50,25);subtitle.Size=UDim2.new(1,-112,0,14);subtitle.TextColor3=C.muted;subtitle.TextXAlignment=Enum.TextXAlignment.Left;subtitle.TextTruncate=Enum.TextTruncate.AtEnd
-local mini=textObject("TextButton",frame,"-",22,true);mini.Size=UDim2.fromOffset(34,32);mini.Position=UDim2.new(1,-44,0,8);mini.BackgroundTransparency=0;mini.BackgroundColor3=C.surface;round(mini,9);stroke(mini)
+local header=textObject("TextLabel",frame,"JEJE WEBHOOK",15,true);header.Position=UDim2.fromOffset(50,6);header.Size=UDim2.new(1,-144,0,20);header.TextXAlignment=Enum.TextXAlignment.Left;header.TextTruncate=Enum.TextTruncate.AtEnd
+local subtitle=textObject("TextLabel",frame,"FISH IT / LITE 2.2",10,false);subtitle.Position=UDim2.fromOffset(50,25);subtitle.Size=UDim2.new(1,-144,0,14);subtitle.TextColor3=C.muted;subtitle.TextXAlignment=Enum.TextXAlignment.Left;subtitle.TextTruncate=Enum.TextTruncate.AtEnd
+local mini=textObject("TextButton",frame,"-",22,true);mini.Size=UDim2.fromOffset(34,32);mini.Position=UDim2.new(1,-82,0,8);mini.BackgroundTransparency=0;mini.BackgroundColor3=C.surface;round(mini,9);stroke(mini)
+local close=textObject("TextButton",frame,"×",20,true);close.Name="Close";close.Size=UDim2.fromOffset(34,32);close.Position=UDim2.new(1,-44,0,8);close.BackgroundTransparency=.10;close.BackgroundColor3=C.surface;close.TextColor3=C.red;round(close,9);stroke(close)
+close.Activated:Connect(function()
+    if not alive then return end
+    shutdown() -- synchronous cleanup, even with deferred Roblox signals
+    gui:Destroy()
+end)
 local show=textObject("TextButton",root,"J",25,true);show.Name="FloatingLogo";show.Size=UDim2.fromOffset(48,48);show.Position=UDim2.new(0,12,.5,-27);show.BackgroundTransparency=0;show.BackgroundColor3=C.bg;show.BackgroundTransparency=.13;show.AutoButtonColor=false;show.Active=true;show.Visible=false;round(show,24);stroke(show,C.teal,2)
 local iconId=trim(CONFIG.ICON_IMAGE)
 if iconId:match("^rbxassetid://%d+$") then
@@ -499,7 +486,7 @@ dragConnections[#dragConnections+1]=UIS.WindowFocusReleased:Connect(function() g
 local function disconnectDrag()
     gesture=nil;for _,conn in ipairs(dragConnections) do conn:Disconnect() end;dragConnections={}
 end
-gui.Destroying:Connect(disconnectDrag);stop.Event:Connect(disconnectDrag)
+cleanupHooks[#cleanupHooks+1]=disconnectDrag
 local nav=Instance.new("Frame");nav.BackgroundTransparency=1;nav.Position=UDim2.fromOffset(8,46);nav.Size=UDim2.new(1,-16,0,32);nav.Parent=frame
 local tabs,pages={},{}
 local function selectTab(which)
@@ -519,10 +506,8 @@ local statusDot=Instance.new("Frame");statusDot.Size=UDim2.fromOffset(7,7);statu
 statusBox=textObject("TextLabel",footer,"Belum dikonfigurasi. Token hanya dalam memori.",11,false);statusBox.Position=UDim2.fromOffset(24,4);statusBox.Size=UDim2.new(1,-32,1,-8);statusBox.TextWrapped=true;statusBox.TextScaled=true;statusBox.TextXAlignment=Enum.TextXAlignment.Left;statusBox.TextYAlignment=Enum.TextYAlignment.Center;statusBox.TextColor3=C.muted
 local textLimit=Instance.new("UITextSizeConstraint");textLimit.MinTextSize=9;textLimit.MaxTextSize=12;textLimit.Parent=statusBox
 local order=0;local buildPage=4
-local collecting=nil
 local function add(o,h)
     order=order+2;o.LayoutOrder=order;o.Size=UDim2.new(1,-5,0,h);o.Parent=pages[buildPage]
-    if collecting then collecting[#collecting+1]=o;o.Visible=false end
     return o
 end
 local function label(text,h,color)
@@ -546,23 +531,14 @@ local function pair(a,b)
     a.Position=UDim2.fromOffset(0,0);b.Position=UDim2.new(.5,3,0,0)
     return holder
 end
-local function fold(title,group)
-    local open=false
-    return button(title.."  +",function(o)
-        open=not open;o.Text=title..(open and "  -" or "  +")
-        for _,item in ipairs(group) do item.Visible=open end
-    end)
-end
 local function status(text,bad)
     if not alive then return end
     statusBox.Text=tostring(text);statusBox.TextColor3=bad and C.red or C.text;statusDot.BackgroundColor3=bad and C.red or C.green
 end
-local function setAuto(value)
+local function pauseMonitor()
     if stopPublicMonitor then stopPublicMonitor() end
-    auto=value
-    floatingDot.BackgroundColor3=auto and C.green or C.muted
-    if autoButton then autoButton.Text=auto and "AUTO: ON | Stop" or "AUTO: OFF | Start";autoButton.BackgroundColor3=auto and C.green or C.teal end
 end
+local refreshFailure
 local function configured() return validEndpoint(endpoint) and validToken(token) and type(requestFn)=="function" end
 local function requestSend(d,retry)
     if busy then status("Sedang mengirim...",true);return false end
@@ -572,12 +548,12 @@ local function requestSend(d,retry)
     if os.clock()-lastAttempt<8.3 then status("Cooldown 8 detik; coba kembali dengan ID yang sama.",true);return false end
     if retry then d=pending end
     if d.fromPublic and mutedPlayers[playerKey(d.player)] then
-        if retry then pending=nil end
+        if retry then pending=nil;if refreshFailure then refreshFailure() end end
         status("Notifikasi player dimute; tidak dikirim.");return true
     end
     if not retry and not d.isTest and not passFilter(d,tierFilter,selectedMutations,extraFilter) then
         status("Dilewati oleh filter panel: "..d.tier.." / "..d.mutation)
-        return true -- mark visible popup handled; no HTTP request
+        return true -- mark catch handled; no HTTP request
     end
     d.eventId=d.eventId or HttpService:GenerateGUID(false)
     d.player=d.player or player.Name
@@ -585,23 +561,24 @@ local function requestSend(d,retry)
     local payload={eventId=d.eventId,player=d.player,fish=d.fish,tier=d.tier,mutation=d.mutation,weight=d.weight,chance=d.chance,location=d.location,caughtAt=d.caughtAt,shiny=d.shiny,big=d.big}
     local okBody,body=pcall(function() return HttpService:JSONEncode(payload) end)
     if not okBody then status("Data JSON tidak valid.",true);return false end
-    busy=true;pending=d;lastAttempt=os.clock();status("Mengirim "..d.fish.."...")
+    busy=true;pending=d;if refreshFailure then refreshFailure() end;lastAttempt=os.clock();status("Mengirim "..d.fish.."...")
     task.spawn(function()
-        local ok,res=pcall(requestFn,{Url=endpoint,Method="POST",Headers={["Content-Type"]="application/json",Authorization="Bearer "..token},Body=body})
-        busy=false;lastCompleted=os.clock()
         if not alive then return end
-        if not ok or type(res)~="table" then setAuto(false);status("HTTP gagal. Auto dihentikan. Gunakan Retry dengan ID sama.",true);return end
+        local ok,res=pcall(requestFn,{Url=endpoint,Method="POST",Headers={["Content-Type"]="application/json",Authorization="Bearer "..token},Body=body})
+        busy=false;lastCompleted=os.clock();if refreshFailure then refreshFailure() end
+        if not alive then return end
+        if not ok or type(res)~="table" then pauseMonitor();status("HTTP gagal. Monitor dihentikan. Gunakan Retry dengan ID sama.",true);return end
         local code=tonumber(res.StatusCode or res.Status or 0) or 0
         local decodedOk,result=pcall(function() return HttpService:JSONDecode(res.Body or "{}") end)
         local answer=decodedOk and type(result)=="table" and result.status or nil
         if code>=200 and code<300 and (answer=="submitted" or answer=="simulated" or answer=="duplicate" or answer=="filtered") then
-            pending=nil
+            pending=nil;if refreshFailure then refreshFailure() end
             local msg={submitted="Diteruskan ke WhatsApp (cek grup)",simulated="DEMO berhasil; tidak mengirim WA",duplicate="Duplikat: tidak dikirim lagi",filtered="Disaring oleh pengaturan gateway"}
             status("HTTP "..code.." | "..msg[answer])
         else
-            setAuto(false)
+            pauseMonitor()
             local hints={
-                [400]="Data tidak valid; periksa detail, buang antrean dan koreksi.",
+                [400]="Data ditolak gateway; buang pengiriman gagal dan periksa log.",
                 [401]="Sender token salah / sudah direset. Buang antrean sebelum mengganti token.",
                 [403]="Periksa domain HTTPS dan konfigurasi reverse proxy hosting.",
                 [409]="Pilih grup tujuan di dashboard admin.",
@@ -609,7 +586,7 @@ local function requestSend(d,retry)
                 [502]="Pengiriman WA gagal; periksa izin dan riwayat sebelum retry.",
                 [503]="WhatsApp atau renderer belum siap; periksa dashboard.",
             }
-            status("HTTP "..code.." | "..(hints[code] or "Periksa log Pterodactyl.").." Auto OFF.",true)
+            status("HTTP "..code.." | "..(hints[code] or "Periksa log Pterodactyl.").." Monitor OFF.",true)
         end
     end)
     return true
@@ -619,20 +596,27 @@ local endpointBox=input("https://webhook.domainkamu.com",endpoint)
 local tokenBox=input("Sender-only token (64 hex)","")
 -- Connection status stays visible in the footer of every tab.
 local saveButton=button("Simpan koneksi",function()
-    if busy or pending or #publicQueue>0 then status("Selesaikan / buang antrean sebelum mengganti koneksi.",true);return end
+    if busy or pending then status("Selesaikan pengiriman aktif/gagal sebelum mengganti koneksi.",true);return end
     local e=normalizeEndpoint(endpointBox.Text);local t=trim(tokenBox.Text)
     if t=="" then t=token end
     if not e or not validToken(t) then status("URL harus HTTPS /catch; token 64 hex.",true);return end
-    endpoint=e;endpointBox.Text=e;token=t;tokenBox.Text="";setAuto(false);status("Konfigurasi tersimpan di memori. Cek koneksi, lalu Test DEMO.")
+    local changed=(e~=endpoint or t~=token)
+    local cleared=changed and #publicQueue or 0
+    if changed then for i=#publicQueue,1,-1 do publicQueue[i]=nil end end
+    endpoint=e;endpointBox.Text=e;token=t;tokenBox.Text=""
+    if changed then pauseMonitor() end
+    status("Koneksi disimpan. "..(cleared>0 and (cleared.." antrean lama dibuang. ") or "").."Monitor otomatis.")
+    if startPublicMonitor then startPublicMonitor();selectTab(1) end
 end)
 local healthButton=button("Cek server",function()
     local e=normalizeEndpoint(endpointBox.Text)
     if busy then status("Sedang mengirim...",true);return end
     if not e or type(requestFn)~="function" then status("Isi domain HTTPS yang valid; HTTP request harus tersedia.",true);return end
-    setAuto(false);busy=true;status("Memeriksa /healthz...")
+    busy=true;if refreshFailure then refreshFailure() end;status("Memeriksa /healthz...")
     task.spawn(function()
+        if not alive then return end
         local ok,res=pcall(requestFn,{Url=e:sub(1,-7).."/healthz",Method="GET",Headers={Accept="application/json"}})
-        busy=false
+        busy=false;if refreshFailure then refreshFailure() end
         if not alive then return end
         if not ok or type(res)~="table" then status("Server tidak terjangkau; cek domain dan SSL.",true);return end
         local code=tonumber(res.StatusCode or res.Status or 0) or 0
@@ -644,18 +628,18 @@ local healthButton=button("Cek server",function()
 end)
 pair(saveButton,healthButton)
 button("Test WhatsApp (simulasi)",function()
-    setAuto(false)
     requestSend({isTest=true,player=("[TEST] "..player.Name):sub(1,40),fish="TEST - Withering Core",tier="SECRET",mutation="Arctic Frost",weight="900K kg",chance="1 in 3M"})
 end)
 label("Token hanya di memori. Test LIVE mengirim pesan nyata.",30)
-local connectionAdvanced={};fold("Pengiriman gagal",connectionAdvanced);collecting=connectionAdvanced
-button("Retry pengiriman terakhir (ID tetap)",function() requestSend(nil,true) end)
-button("Buang antrean gagal (jangan retry)",function()
+local retryButton=button("Retry pengiriman gagal",function() requestSend(nil,true) end)
+local discardButton=button("Buang pengiriman gagal",function()
     if busy then status("Masih mengirim.",true);return end
-    pending=nil;setAuto(false);status("Pengiriman gagal dibuang. Auto OFF.")
+    pending=nil;pauseMonitor();if refreshFailure then refreshFailure() end;status("Pengiriman gagal dibuang. Start Monitor kembali.")
 end)
+local failedRow=pair(retryButton,discardButton)
+refreshFailure=function() if alive then failedRow.Visible=pending~=nil and not busy end end
+refreshFailure()
 
-collecting=nil
 label("02 / FILTER TANGKAPAN",22,C.teal)
 local function tierToggle(tier)
     return button(tier..": ON",function(o)
@@ -678,15 +662,19 @@ local bigFilterButton=button("Big only: OFF",function(o)
 end)
 pair(shinyFilterButton,bigFilterButton)
 label("Shiny/Big disaring hanya jika tertulis pada pengumuman.",32)
--- Separate opt-in monitor: a single listener, no polling of chat history.
-label("03 / HERE CATCH MONITOR",22,C.teal)
-local publicOn=false;local chatConnection=nil;local publicButton
-local hereChannel=CONFIG.HERE_CHANNEL;local observedChannel="-"
-local publicNormal=false;local acceptedCount=0;local droppedCount=0;local publicSeen={};local lastPreview="Belum ada pengumuman baru."
-local publicStatus=label("Here Only OFF | Antrean 0",78,C.text)
+-- One automatic local-player monitor; no source selector.
+label("03 / AUTO CATCH MONITOR",22,C.teal)
+local publicOn=false;local publicButton
+local chatConnections={};local channelConnections={}
+local acceptedCount=0;local droppedCount=0;local publicSeen={};local receivedIds={}
+local apiEvents=0;local systemEvents=0;local lastDiagnosticRefresh=-100
+local lastPreview="Menunggu tangkapan baru."
+local publicStatus=label("AUTO MONITOR OFF",96,C.text)
 local function refreshPublic()
     if not alive then return end
-    publicStatus.Text=(publicOn and "Here Only ON" or "Here Only OFF").." | Antrean "..#publicQueue.." | Terdeteksi "..acceptedCount.." | Drop "..droppedCount.."\nKanal: "..hereChannel.." | Terlihat: "..observedChannel.."\n"..lastPreview
+    publicStatus.Text="AUTO MONITOR "..(publicOn and "ON" or "OFF")..
+        " | Player "..#Players:GetPlayers().."\nCatch "..acceptedCount.." | Queue "..#publicQueue.." | Drop "..droppedCount..
+        "\nEvent "..apiEvents.." | Sistem "..systemEvents.."\n"..lastPreview
     floatingDot.BackgroundColor3=publicOn and C.green or C.muted
     if publicButton then
         publicButton.Text=publicOn and "Stop Monitor" or "Start Monitor"
@@ -695,58 +683,46 @@ local function refreshPublic()
 end
 stopPublicMonitor=function()
     publicOn=false
-    if chatConnection then chatConnection:Disconnect();chatConnection=nil end
+    for _,conn in ipairs(chatConnections) do conn:Disconnect() end
+    chatConnections={}
+    for _,conn in pairs(channelConnections) do conn:Disconnect() end
+    channelConnections={}
     refreshPublic()
 end
-local monitorAdvanced={};local monitorFold=fold("Advanced",monitorAdvanced);collecting=monitorAdvanced
-label("Kanal internal Here. Jika berbeda, cocokkan nama terdeteksi dengan tab Here sebelum menyimpan. Jangan pilih Global Alerts/Friends.",60)
-local hereChannelBox=input("Nama internal kanal Here",hereChannel)
-button("Simpan kanal Here",function()
-    local value=trim(hereChannelBox.Text)
-    if not validHereChannel(value) then status("Nama kanal tidak valid atau bukan kanal lokal.",true);return end
-    if busy or pending then status("Selesaikan pengiriman aktif/gagal terlebih dahulu.",true);return end
-    stopPublicMonitor();hereChannel=value;publicQueue={};refreshPublic()
-    status("Kanal disimpan untuk sesi ini. Antrean lama dibuang. Start Monitor kembali.")
-end)
-button("Mutation kosong = Unknown (ubah jika sudah diverifikasi)",function(o)
-    stopPublicMonitor();publicNormal=not publicNormal
-    o.Text=publicNormal and "Mutation kosong = Normal" or "Mutation kosong = Unknown"
-    status("Aturan mutation diperbarui. Normal hanya jika aturan game sudah diverifikasi.")
-end)
-local sampleChat=input("Tempel pengumuman server untuk uji parser (tidak dikirim)",player.Name.." obtained a FIRE Withering Core (1.10M kg) with a 1 in 3M chance!",76)
-sampleChat.MultiLine=true;sampleChat.TextWrapped=true;sampleChat.TextTruncate=Enum.TextTruncate.None
-button("Uji parser chat (tanpa kirim WA)",function()
-    local names={}
-    for _,p in ipairs(Players:GetPlayers()) do names[p.Name:lower()]=p.Name end
-    local d,why=parseServerMessage("",sampleChat.Text,hereChannel,"",false,names,publicNormal,hereChannel)
-    if not d then lastPreview="Parser: "..why;refreshPublic();return end
-    lastPreview=d.player.." | "..d.fish.." | "..d.tier.." | "..d.mutation.." | "..d.weight.." | "..d.chance
-    refreshPublic()
-end)
-collecting=nil
-local function enqueuePublic(message)
+local function enqueuePublic(message,channelHint)
     if not alive or not publicOn then return end
-    -- Roblox TextSource is nil for system messages, non-nil for regular player chat.
-    -- Exclude private/team channels even if they contain a system message.
+    -- Only the documented public TextChatService/TextChannel events are used.
     local ok,source,channel,prefix,body,id,metadata=pcall(function()
-        return message.TextSource,message.TextChannel and message.TextChannel.Name or "",message.PrefixText,message.Text,message.MessageId,message.Metadata
+        return message.TextSource,message.TextChannel and message.TextChannel.Name or channelHint or "",message.PrefixText,message.Text,message.MessageId,message.Metadata
     end)
-    if not ok or source~=nil or not validHereChannel(channel) or globalTag(prefix) or globalTag(body) or tostring(metadata or ""):lower():find("global",1,true) then return end
-    local names={}
-    for _,p in ipairs(Players:GetPlayers()) do names[p.Name:lower()]=p.Name end
-    local text,username=observeHere(prefix,body,channel,metadata,false,names)
-    if not text then return end
-    -- Show only the observed channel name; do not forward any data until it matches.
-    local observed=trim(channel)
-    if observedChannel~=observed then observedChannel=observed;refreshPublic() end
-    if not channelMatches(channel,hereChannel) then return end
-    local d,why=parseAnnouncement(text,publicNormal)
-    if not d then
-        -- Avoid noisy logs from ordinary lower-tier catches.
-        if why~="Fish not in catalog" then lastPreview="Parser: "..tostring(why);refreshPublic() end
-        return
+    if not ok then return end
+    -- API is a callback counter, not a catch counter. No player chat text is recorded.
+    apiEvents=apiEvents+1
+    local function refreshDiagnostic()
+        local now=os.clock()
+        if now-lastDiagnosticRefresh>=0.5 then lastDiagnosticRefresh=now;refreshPublic() end
     end
-    d.player=username
+    if not diagnosticChannel(channel,metadata,source~=nil) then refreshDiagnostic();return end
+    systemEvents=systemEvents+1
+    if not eligibleSource(channel,prefix,body,metadata,source~=nil,"here") then refreshDiagnostic();return end
+    local text=announcementText(prefix,body,"here")
+    if not text or not catchFields(text,"here") then refreshDiagnostic();return end
+    local receivedKey=publicEventId(id)
+    local nowEvent=os.clock()
+    if not receivedKey then receivedKey="raw:"..text end
+    for key,expiry in pairs(receivedIds) do if expiry<=nowEvent then receivedIds[key]=nil end end
+    if receivedIds[receivedKey] then return end
+    -- Keep the per-session input dedup cache bounded even during busy servers.
+    local n,oldestKey,oldestExpiry=0,nil,nil
+    for key,expiry in pairs(receivedIds) do n=n+1;if not oldestExpiry or expiry<oldestExpiry then oldestKey,oldestExpiry=key,expiry end end
+    if n>=256 and oldestKey then receivedIds[oldestKey]=nil end
+    receivedIds[receivedKey]=nowEvent+10
+    local names=rosterAliases(Players:GetPlayers())
+    local d,why=parseServerMessage(prefix,body,channel,metadata,false,names,"here")
+    if not d then
+        if why~="Fish not in catalog" then lastPreview="Parser: "..tostring(why) end
+        refreshPublic();return
+    end
     if mutedPlayers[playerKey(d.player)] then lastPreview="Dilewati: player dimute";refreshPublic();return end
     if not passFilter(d,tierFilter,selectedMutations,extraFilter) then lastPreview="Dilewati filter: "..d.fish;refreshPublic();return end
     d.fromPublic=true
@@ -770,19 +746,45 @@ local function enqueuePublic(message)
     publicQueue[#publicQueue+1]=d;acceptedCount=acceptedCount+1
     lastPreview=d.player.." | "..d.fish.." | "..d.mutation;refreshPublic()
 end
+startPublicMonitor=function()
+    if not alive or publicOn then return end
+    if not configured() or busy or pending then status("Simpan koneksi atau selesaikan pengiriman gagal dahulu.",true);return end
+    local service=game:GetService("TextChatService")
+    publicOn=true;lastPreview="Menunggu tangkapan player satu server."
+    apiEvents=0;systemEvents=0;lastDiagnosticRefresh=-100
+    local function attachChannel(obj)
+        if not publicOn or not obj:IsA("TextChannel") or channelConnections[obj] then return end
+        if not diagnosticChannel(obj.Name,"",false) or trim(obj.Name):lower():find("global",1,true) then return end
+        -- A custom channel is accepted only if the message itself has a local tag.
+        local directOK,directRequester=pcall(function() return obj.DirectChatRequester end)
+        if directOK and directRequester~=nil and directRequester~=0 then return end
+        local ok,conn=pcall(function() return obj.MessageReceived:Connect(function(msg) enqueuePublic(msg,obj.Name) end) end)
+        if ok then channelConnections[obj]=conn end
+        refreshPublic()
+    end
+    local function connect(obj,eventName,fn)
+        local ok,conn=pcall(function() return obj[eventName]:Connect(fn) end)
+        if ok then chatConnections[#chatConnections+1]=conn end
+        return ok
+    end
+    -- Subscribe to the service and relevant known public channels; deduplicate deliveries.
+    local serviceOK=connect(service,"MessageReceived",enqueuePublic)
+    connect(service,"DescendantAdded",attachChannel)
+    connect(service,"DescendantRemoving",function(obj)
+        local conn=channelConnections[obj]
+        if conn then conn:Disconnect();channelConnections[obj]=nil;refreshPublic() end
+    end)
+    local found,objects=pcall(function() return service:GetDescendants() end)
+    if found then for _,obj in ipairs(objects) do attachChannel(obj) end end
+    if not serviceOK and next(channelConnections)==nil then
+        stopPublicMonitor();status("Event publik tidak tersedia. Tidak ada data dikirim.",true);return
+    end
+    refreshPublic();status("Monitor otomatis aktif. Hanya tangkapan publik player satu server.")
+end
 publicButton=button("Start Monitor",function()
     if publicOn then stopPublicMonitor();status("Monitor dihentikan; antrean dipertahankan.");return end
-    if not configured() or busy or pending then status("Simpan URL/token dan selesaikan pengiriman gagal terlebih dahulu.",true);return end
-    setAuto(false)
-    local ok,connection=pcall(function() return game:GetService("TextChatService").MessageReceived:Connect(enqueuePublic) end)
-    if not ok then status("Event chat tidak tersedia pada runtime ini. Tidak ada hook cadangan.",true);return end
-    chatConnection=connection;publicOn=true;refreshPublic();status("Here Only ON. Hanya kanal terkonfirmasi dan player server ini.")
-end,Color3.fromRGB(30,102,103))
-publicButton.LayoutOrder=monitorFold.LayoutOrder-1
-collecting=monitorAdvanced
-button("Buang antrean monitor (belum dikirim)",function()
-    stopPublicMonitor();publicQueue={};refreshPublic();status("Antrean monitor dibuang; pengiriman yang sudah dimulai tidak dibatalkan.")
-end)
+    startPublicMonitor()
+end,C.teal)
 -- Keep the server's eight-second send cooldown, even after a slow render/WA submission.
 task.spawn(function()
     while alive do
@@ -794,134 +796,6 @@ task.spawn(function()
     end
 end)
 
-label("04 / CATCH DETAILS",26,C.teal)
-local fishBox=input("Nama ikan: misalnya Withering Core","")
-local tierBox=input("SECRET / FORGOTTEN","SECRET")
-local mutationBox=input("Mutation: Normal / Binary / dll","")
-local weightBox=input("Weight: misalnya 900K kg","")
-local chanceBox=input("Chance: misalnya 1 in 3M","")
-local locBox=input("Location (kosong jika tidak diketahui)","")
-local timeBox=input("CaughtAt ISO 8601 (opsional; kosong = received time)","")
-local shiny=false;local big=false
-local shinyButton=button("Shiny: No",function(o) shiny=not shiny;o.Text=shiny and "Shiny: Yes" or "Shiny: No" end)
-local bigButton=button("Big: No",function(o) big=not big;o.Text=big and "Big: Yes" or "Big: No" end)
-local function fields()
-    local d={fish=trim(fishBox.Text),tier=validTier(tierBox.Text),mutation=trim(mutationBox.Text),weight=trim(weightBox.Text),chance=trim(chanceBox.Text),location=trim(locBox.Text),caughtAt=trim(timeBox.Text),shiny=shiny,big=big}
-    if d.fish=="" or not d.tier or d.mutation=="" or d.weight=="" or d.chance=="" then return nil,"Lengkapi nama, rarity, mutation, weight, chance." end
-    for k,max in pairs({fish=64,mutation=48,weight=32,chance=32,location=64}) do if #d[k]>max then return nil,k.." terlalu panjang" end end
-    if d.caughtAt=="" then d.caughtAt=nil end
-    if d.location=="" then d.location=nil end
-    return d
-end
-button("Kirim tangkapan yang sudah diperiksa",function()
-    setAuto(false);local d,why=fields();if not d then status(why,true);return end
-    requestSend(d)
-end)
-
-label("05 / PERSONAL CATCH POPUP (EXPERIMENTAL)",36,C.teal)
-label("Kalibrasi popup tangkapan sendiri. Jangan pilih popup Global, player lain, Inventory, Index, atau chat. Tidak membaca remote game.",58)
-local pathBox=input("Path relatif PlayerGui: ScreenGui/Frame",CONFIG.POPUP_PATH)
-local diagnostic=input("Hasil cari popup (path kandidat)","",90);diagnostic.MultiLine=true;diagnostic.TextWrapped=true;diagnostic.TextTruncate=Enum.TextTruncate.None;diagnostic.TextYAlignment=Enum.TextYAlignment.Top
-local function isVisible(o)
-    local a=o
-    while a and a~=pg do
-        if a==gui then return false end
-        if a:IsA("GuiObject") and not a.Visible then return false end
-        if a:IsA("LayerCollector") and not a.Enabled then return false end
-        a=a.Parent
-    end
-    return a==pg
-end
-local function isLabel(o) return o:IsA("TextLabel") or o:IsA("TextButton") end
-local function scopedLines(root)
-    local lines={}
-    if not root or not root:IsA("GuiObject") or not isVisible(root) then return lines end
-    if isLabel(root) then lines[#lines+1]=root.Text end
-    local descendants=root:GetDescendants()
-    if #descendants>250 then return lines end
-    for _,o in ipairs(descendants) do if isLabel(o) and isVisible(o) then lines[#lines+1]=o.Text end end
-    return lines
-end
-local function pathOf(o)
-    local parts={};local a=o
-    while a and a~=pg do
-        if a.Name:find("/",1,true) then return nil end
-        table.insert(parts,1,a.Name);a=a.Parent
-    end
-    if a~=pg or #parts<2 then return nil end
-    return table.concat(parts,"/")
-end
-local function resolve(path)
-    local o=pg;local count=0
-    for part in path:gmatch("[^/]+") do
-        count=count+1;local nextObj=nil
-        for _,child in ipairs(o:GetChildren()) do
-            if child.Name==part then if nextObj then return nil end;nextObj=child end
-        end
-        if not nextObj or nextObj==gui then return nil end
-        o=nextObj
-    end
-    if count<2 or not o:IsA("GuiObject") then return nil end
-    return o
-end
-local function previewData(d)
-    fishBox.Text=d.fish;tierBox.Text=d.tier;mutationBox.Text=d.mutation or "";weightBox.Text=d.weight;chanceBox.Text=d.chance;locBox.Text=d.location or "";timeBox.Text=""
-    shiny=d.shiny==true;big=d.big==true;shinyButton.Text=shiny and "Shiny: Yes" or "Shiny: No";bigButton.Text=big and "Big: Yes" or "Big: No"
-end
-local function policyKey() return tostring(inferredTier).."/"..tostring(assumeNormal) end
-button("Cari popup saat tangkapan terlihat",function()
-    setAuto(false);calibratedPath=nil
-    local candidates,seen={},{}
-    local all=pg:GetDescendants()
-    for i=1,math.min(#all,7000) do
-        local o=all[i]
-        if isLabel(o) and isVisible(o) and (o.Text:lower():match("1%s+in%s+%d") or o.Text:match("%d[%d,%.]*%s*[kKmMbBtT]?%s*[kK][gG]")) then
-            local a=o
-            for _=1,5 do
-                if not a or a==pg or a==gui then break end
-                local p=pathOf(a)
-                if p and not seen[p] then
-                    seen[p]=true
-                    local d=parsePopup(scopedLines(a),inferredTier,assumeNormal)
-                    if d and #candidates<12 then candidates[#candidates+1]=p end
-                end
-                a=a.Parent
-            end
-        end
-    end
-    diagnostic.Text=table.concat(candidates,"\n")
-    if #candidates==1 then pathBox.Text=candidates[1] end
-    status(#candidates>0 and ("Ditemukan "..#candidates.." kandidat. Verifikasi path popup.") or "Popup belum cocok. Bisa isi detail manual atau tangkap screenshot untuk kalibrasi.",#candidates==0)
-end)
-button("Catalog rarity: "..(inferredTier and "ON" or "OFF"),function(o)
-    inferredTier=not inferredTier;setAuto(false);calibratedPath=nil;o.Text="Catalog rarity: "..(inferredTier and "ON" or "OFF")
-    status("Rarity katalog bukan sumber resmi; cek hasil preview.")
-end)
-button("Assume Normal: "..(assumeNormal and "ON" or "OFF"),function(o)
-    assumeNormal=not assumeNormal;setAuto(false);calibratedPath=nil;o.Text="Assume Normal: "..(assumeNormal and "ON" or "OFF")
-    status("Aktifkan hanya jika sudah memastikan popup tanpa mutation berarti Normal.")
-end)
-button("Ambil preview dari path (tanpa kirim)",function()
-    setAuto(false);calibratedPath=nil
-    local root=resolve(trim(pathBox.Text));if not root then status("Path popup tidak ditemukan / ambigu.",true);return end
-    local d,why=parsePopup(scopedLines(root),inferredTier,assumeNormal)
-    if not d then status(why,true);return end
-    previewData(d)
-    if not d.mutation then status(why..". Isi manual, atau verifikasi aturan Normal.",true);return end
-    calibratedPath=trim(pathBox.Text);calibratedPolicy=policyKey();lastFingerprint=fingerprint(d)
-    status("Preview siap. Cek semua detail; "..(d.inferredTier and "rarity dari katalog; " or "")..(d.inferredNormal and "Normal diasumsikan; " or "").."Auto hanya untuk popup berikutnya.")
-end)
-autoButton=button("AUTO: OFF | Start",function()
-    if auto then setAuto(false);status("Auto dihentikan.");return end
-    if not configured() or pending or busy then status("Konfigurasi koneksi / antrean belum siap.",true);return end
-    if not calibratedPath or calibratedPath~=trim(pathBox.Text) or calibratedPolicy~=policyKey() then status("Ambil preview dan verifikasi path + detail terlebih dahulu.",true);return end
-    local d=parsePopup(scopedLines(resolve(calibratedPath)),inferredTier,assumeNormal)
-    lastFingerprint=d and fingerprint(d) or lastFingerprint
-    absentSince=nil;setAuto(true);status("Auto ON. Popup saat ini dilewati; menunggu popup baru.")
-end,Color3.fromRGB(30,102,103))
-button("Tutup & hapus token dari panel",function() alive=false;auto=false;token="";stopPublicMonitor();publicQueue={};gui:Destroy() end)
-label("Hanya notifikasi. Deteksi popup eksperimental.",32)
-collecting=nil
 -- Player tools: public server roster, official local block prompts, local notification mute.
 do
     buildPage=3
@@ -947,8 +821,9 @@ do
         if ok then status("Konfirmasi tindakan di dialog resmi Roblox. Status belum berubah sampai disetujui.")
         else status("Dialog Roblox belum tersedia. Gunakan menu People bawaan game.",true) end
     end
-    button("Block Player (Roblox)",function() prompt("PromptBlockPlayer") end)
-    button("Unblock Player (Roblox)",function() prompt("PromptUnblockPlayer") end)
+    local blockButton=button("Block",function() prompt("PromptBlockPlayer") end)
+    local unblockButton=button("Unblock",function() prompt("PromptUnblockPlayer") end)
+    pair(blockButton,unblockButton)
     local muteButton=button("Mute Catch Notification",function()
         local target=selectedPlayer()
         if not target or target==player then status("Pilih player lain dahulu.",true);return end
@@ -958,21 +833,13 @@ do
         else
             mutedPlayers[key]=true
             local removed=pruneMutedQueue(publicQueue,mutedPlayers)
-            if not busy and pending and pending.fromPublic and mutedPlayers[playerKey(pending.player)] then pending=nil;removed=removed+1 end
+            if not busy and pending and pending.fromPublic and mutedPlayers[playerKey(pending.player)] then pending=nil;removed=removed+1;if refreshFailure then refreshFailure() end end
             lastPreview="Mute @"..target.Name.." | antrean dibuang: "..removed;refreshPublic()
             status("Notifikasi @"..target.Name.." dimute di client ini. Pesan yang sudah dikirim tidak ditarik.")
         end
         refreshRoster()
     end)
     local mutedLabel=label("Muted: 0",54)
-    button("Unmute semua notifikasi lokal",function()
-        for key in pairs(mutedPlayers) do mutedPlayers[key]=nil end
-        refreshRoster();status("Mute list lokal dikosongkan.")
-    end)
-    button("Refresh Player List",function()
-        roster={};for _,p in ipairs(Players:GetPlayers()) do roster[p.UserId]=p end
-        readBlocked();refreshRoster();status("Daftar player diperbarui.")
-    end)
     local rosterTitle=label("PLAYER LIST",22,C.text)
     local listFrame=Instance.new("Frame");listFrame.BackgroundTransparency=1;add(listFrame,38)
     -- Roster first; action controls remain below it in the same scroll area.
@@ -1031,39 +898,10 @@ do
         end
     end
     local function cleanupPlayers() for _,conn in ipairs(connections) do conn:Disconnect() end;connections={} end
-    gui.Destroying:Connect(cleanupPlayers);stop.Event:Connect(cleanupPlayers)
+    cleanupHooks[#cleanupHooks+1]=cleanupPlayers
     refreshBlocked()
     local info=label("Block: dialog resmi Roblox. Mute: hanya notifikasi lokal.",34);info.LayoutOrder=order+200
 end
 
 if configured() then status("Konfigurasi awal tersedia. Test DEMO terlebih dahulu.") end
-
--- Monitor only the user-calibrated, visible popup. No broad scanning in background.
-task.spawn(function()
-    while alive do
-        task.wait(1)
-        if auto and alive then
-            local d=parsePopup(scopedLines(resolve(calibratedPath)),inferredTier,assumeNormal)
-            if not d then
-                absentSince=absentSince or os.clock()
-                if os.clock()-absentSince>1.5 then lastFingerprint=nil end
-            elseif d.mutation then
-                absentSince=nil;local fp=fingerprint(d)
-                if fp~=lastFingerprint then
-                    -- The visible popup is new. If a previous event failed, stop rather than fabricate/retry blindly.
-                    if pending or busy then setAuto(false);status("Popup baru muncul saat antrean sibuk. Auto OFF; periksa manual.",true)
-                    elseif os.clock()-lastAttempt<8.3 then
-                        -- Wait while popup remains visible; do not mark sent before request starts.
-                    else
-                        -- No authoritative catch timestamp in popup. Let server label RECEIVED AT.
-                        d.caughtAt=nil
-                        previewData(d)
-                        if requestSend(d) then lastFingerprint=fp end
-                    end
-                end
-            else
-                setAuto(false);previewData(d);status("Mutation tidak terlihat. Auto OFF; periksa detail manual.",true)
-            end
-        end
-    end
-end)
+refreshPublic()
