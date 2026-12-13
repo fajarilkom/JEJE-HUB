@@ -1,5 +1,5 @@
--- JEJE WEBHOOK | Fish It catch notification companion v2.5 Blue Glass | Automatic local player catches
--- Protocol matched to JEJE Collection v1.0.0 Pterodactyl Lite (POST /catch; GET /healthz).
+-- JEJE WEBHOOK | Fish It catch notification companion v3.0.1 Multi Bot Blue Glass | Automatic local player catches
+-- Protocol matched to JEJE Collection v3.0 Multi Bot (POST /catch; GET /bot-info).
 -- No autofishing, game remote calls, private game hooks, or anti-cheat bypass.
 -- Only use with sessions and data you are authorized to access.
 -- Delta is an unofficial executor; its runtime and the actual Fish It UI have not been tested.
@@ -47,6 +47,7 @@ local CATALOG = {
     {name="Monster Shark",tier="SECRET"},
     {name="Talon Serpent",tier="SECRET"},
     {name="Trench Warden",tier="FORGOTTEN"},
+    {name="Birthday Maja",tier="SECRET"},
     {name="Coral Reaper",tier="SECRET"},
     {name="Crystal Crab",tier="SECRET"},
     {name="Hacker Shark",tier="SECRET"},
@@ -71,6 +72,14 @@ local CATALOG = {
     {name="Iridesca",tier="FORGOTTEN"},
     {name="Scare",tier="SECRET"},
     {name="Orca",tier="SECRET"},
+    {name="Kraken",tier="SECRET"},
+    {name="Grand Maja",tier="SECRET"},
+    {name="Retro Maja",tier="SECRET"},
+    {name="Big Crystal Goliath",tier="SECRET"},
+    {name="Flame Tyrant",tier="SECRET"},
+    {name="Elemental Tempest Ray",tier="SECRET"},
+    {name="Frost Moon Whale",tier="SECRET"},
+    {name="Heartbreak Nessie",tier="SECRET"},
 }
 local MUTATIONS = {
     "Normal",
@@ -155,7 +164,7 @@ local function mutationKey(m)
     local k=trim(m):lower():gsub("[^a-z0-9]", "")
     if k=="golden" then return "gold" end
     if k=="leviathansrage" then return "leviathanrage" end
-    if k=="none" or k=="" then return "normal" end
+    if k=="none" or k=="unknown" or k=="" then return "normal" end
     return k
 end
 local function mutationSet(csv)
@@ -187,10 +196,32 @@ local function validToken(token)
 end
 -- Public system catch announcements only. No private chat, inventory, or game remote hooks.
 local function chatPlain(v)
-    return trim(tostring(v or ""):gsub("<[^>]*>", ""):gsub("&nbsp;", " "):gsub("%s+", " "))
+    return trim(tostring(v or ""):gsub("<[^>]*>", ""):gsub("&nbsp;", " "):gsub("&#160;", " "):gsub("&#x[Aa]0;", " "):gsub("\194\160", " "):gsub("\226\128\175", " "):gsub("%s+", " "))
+end
+local function stripRarityTags(raw)
+    local tier,conflict
+    local text=tostring(raw or ""):gsub("%[%s*([%a]+)%s*%]",function(label)
+        local t=validTier(label)
+        if not t then return "["..label.."]" end
+        if tier and tier~=t then conflict=true end
+        tier=t;return " "
+    end)
+    return trim(text:gsub("%s+"," ")),tier,conflict
+end
+local function replaceCatalog(rows)
+    if type(rows)~="table" or #rows<1 or #rows>1100 then return false end
+    local list,seen={},{}
+    for _,entry in ipairs(rows) do
+        if type(entry)~="table" or type(entry.name)~="string" then return false end
+        local name,tier=trim(entry.name),validTier(entry.tier)
+        if not tier or #name<1 or #name>64 or name:find("[%c%[%]]") or seen[name:lower()] then return false end
+        seen[name:lower()]=true;list[#list+1]={name=name,tier=tier}
+    end
+    CATALOG=list;return true
 end
 local function catchFields(raw,mode)
-    local text=chatPlain(raw)
+    local text,declaredTier,conflict=stripRarityTags(chatPlain(raw))
+    if conflict then return nil,"Rarity labels conflict" end
     if #text>600 then return nil,"Announcement too long" end
     mode=mode or "here"
     if globalTag(text) and mode~="global" then return nil,"Global ignored" end
@@ -199,19 +230,28 @@ local function catchFields(raw,mode)
         scope=trim(scope):lower():gsub("%s+"," ")
         if mode=="global" then
             if scope~="global" and scope~="global alerts" and scope~="global alert" then return nil,"Not a global announcement" end
-        elseif scope~="server" and scope~="public" and scope~="local" and scope~="here" then return nil,"Not a server/public announcement" end
+        elseif scope~="server" and scope~="public" and scope~="local" and scope~="here" and scope~="di sini" then return nil,"Not a server/public announcement" end
     else
         if text:sub(1,1)=="[" then return nil,"Unknown announcement scope" end
         body=text
     end
-    local who,item,weight,chance=body:match("^(.+)%s+[oO]btained%s+an?%s+(.+)%s+%(([%d][%d,%.]*%s*[kKmMbBtT]?%s*[kK][gG])%)%s+with%s+a%s+1%s+in%s+([%d][%d,%.]*%s*[kKmMbBtT]?)%s+chance!?$")
+    local who,item,weight,chance
+    -- Match using a lowercase shadow, then extract the original spelling and
+    -- capitalization by byte position. The fish/mutation distinction needs it.
+    local lower=body:lower()
+    for _,verb in ipairs({"has%s+obtained","has%s+caught","obtained","caught"}) do
+        local a,b,c,d,e,f,g,h=lower:match("^().+()".."%s+"..verb.."%s+an?%s+().+()%s+%(()[%d][%d,%.]*%s*[kmbt]?%s*kg()%)%s+with%s+a%s+1%s+in%s+()[%d][%d,%.]*%s*[kmbt]?()%s+chance[!%.]*$")
+        if a then
+            who=body:sub(a,b-1);item=body:sub(c,d-1);weight=body:sub(e,f-1);chance=body:sub(g,h-1);break
+        end
+    end
     if not who then return nil,"Catch format not recognized" end
     who=trim(who);item=trim(item);weight=trim(weight);chance=trim(chance)
     -- Names must be a Roblox-style username or a conservative plain display name.
     if #who>40 or not who:match("^[%w_][%w_ %-]*$") or #item>110 or #weight>32 or #chance>27 then return nil,"Invalid public catch fields" end
-    return {player=who,item=item,weight=weight,chance=chance}
+    return {player=who,item=item,weight=weight,chance=chance,declaredTier=declaredTier}
 end
-local function parseAnnouncement(raw,mode)
+local function parseAnnouncement(raw,mode,metadataTier)
     local fields,why=catchFields(raw,mode)
     if not fields then return nil,why end
     local who,item,weight,chance=fields.player,fields.item,fields.weight,fields.chance
@@ -229,7 +269,33 @@ local function parseAnnouncement(raw,mode)
             end
         end
     end
-    if not chosen then return nil,"Fish not in catalog" end
+    local declared=fields.declaredTier or validTier(metadataTier)
+    if fields.declaredTier and validTier(metadataTier) and fields.declaredTier~=validTier(metadataTier) then return nil,"Rarity labels conflict" end
+    if not chosen then
+        if not declared then return nil,"Ikan belum di katalog: "..item:sub(1,64) end
+        -- Only an explicitly identified rare catch may use the no-artwork path.
+        -- Unknown mutations and Big/Shiny prefixes are uppercase/known labels.
+        local rest=trim(item);local modifiers={}
+        for _=1,12 do
+            local head,tail=rest:match("^(%S+)%s+(.+)$")
+            if not head or not tail then break end
+            local k=head:lower()
+            if k=="big" or k=="shiny" then modifiers[#modifiers+1]=head;rest=tail
+            else
+                local matched
+                for _,m in ipairs(MUTATIONS) do
+                    if #rest>#m and rest:sub(1,#m):lower()==m:lower() and rest:sub(#m+1,#m+1)==" " and rest:sub(1,#m)==rest:sub(1,#m):upper() then
+                        if not matched or #m>#matched then matched=m end
+                    end
+                end
+                if matched then modifiers[#modifiers+1]=rest:sub(1,#matched);rest=trim(rest:sub(#matched+1))
+                elseif head:match("^[A-Z0-9][A-Z0-9%-]*$") and head:find("[A-Z]") and #head>1 then modifiers[#modifiers+1]=head;rest=tail
+                else break end
+            end
+        end
+        if #rest>64 or not rest:match("^[%w][%w '%-]*$") or rest==rest:upper() then return nil,"Nama ikan baru ambigu; daftarkan di katalog" end
+        chosen={name=rest,tier=declared};prefix=table.concat(modifiers," ")
+    elseif declared and validTier(chosen.tier)~=declared then return nil,"Rarity berbeda dari katalog: "..chosen.name end
     local tier=validTier(chosen.tier)
     if not tier then return nil,"Fish rarity not verified" end
     local shiny,big
@@ -244,7 +310,7 @@ local function parseAnnouncement(raw,mode)
     end
     prefix=table.concat(mutationWords," ")
     local mutation
-    if prefix=="" then mutation="Unknown"
+    if prefix=="" then mutation="Normal"
     else
         if #prefix>48 or not prefix:match("^[%w][%w '%-]*$") then return nil,"Invalid mutation prefix" end
         for _,m in ipairs(MUTATIONS) do if mutationKey(m)==mutationKey(prefix) then mutation=m;break end end
@@ -265,6 +331,9 @@ end
 local function announcementText(prefix,text,mode)
     mode=mode or "here"
     local body,p=chatPlain(text),chatPlain(prefix)
+    local plainPrefix,prefixTier,prefixConflict=stripRarityTags(p)
+    if prefixConflict then return nil,"Rarity labels conflict" end
+    if prefixTier then p=plainPrefix;body="["..prefixTier.."] "..body end
     if mode~="global" and (globalTag(p) or globalTag(body)) then return nil,"Global ignored" end
     if p:sub(1,1)=="[" then
         local scope=p:match("^%[%s*([%a%s]+)%s*%]%s*:?$")
@@ -272,14 +341,16 @@ local function announcementText(prefix,text,mode)
         scope=trim(scope):lower():gsub("%s+"," ")
         if mode=="global" then
             if scope~="global" and scope~="global alerts" and scope~="global alert" then return nil,"Non-global prefix" end
-        elseif scope~="server" and scope~="public" and scope~="local" and scope~="here" then return nil,"Non-public prefix" end
+        elseif scope~="server" and scope~="public" and scope~="local" and scope~="here" and scope~="di sini" then return nil,"Non-public prefix" end
         if body:sub(1,1)=="[" then return body end
         return p.." "..body
     end
     -- Some clients put the system catch username in PrefixText rather than Text.
-    if body:lower():match("^obtained%s+an?%s+") then
+    local bodyPlain,bodyTier=stripRarityTags(body)
+    local low=bodyPlain:lower()
+    if low:match("^obtained%s+an?%s+") or low:match("^caught%s+an?%s+") or low:match("^has%s+obtained%s+an?%s+") or low:match("^has%s+caught%s+an?%s+") then
         local who=trim(p:gsub(":%s*$", ""))
-        if who:match("^[%w_][%w_]*$") then return who.." "..body end
+        if who:match("^[%w_][%w_]*$") then return (bodyTier and ("["..bodyTier.."] ") or "")..who.." "..bodyPlain end
     end
     return body
 end
@@ -300,7 +371,7 @@ local function explicitLocalTag(value)
     local v=chatPlain(value):lower()
     local scope=v:match("^%[%s*([%a%s]+)%s*%]")
     scope=trim(scope)
-    return scope=="here" or scope=="server" or scope=="local" or scope=="public"
+    return scope=="here" or scope=="server" or scope=="local" or scope=="public" or scope=="di sini"
 end
 -- Resolve only public roster aliases; ambiguous display names are never forwarded.
 local function rosterAliases(players)
@@ -364,7 +435,8 @@ local function parseServerMessage(prefix,body,channel,metadata,hasSource,roster,
         username=roster[trim(fields.player):lower()]
         if type(username)~="string" or username=="" then return nil,"Player tidak ditemukan / nama ambigu" end
     end
-    local d,parseErr=parseAnnouncement(text,mode)
+    local metaTier=validTier(metadata) or validTier(trim(metadata):match("^%[%s*([%a]+)%s*%]$"))
+    local d,parseErr=parseAnnouncement(text,mode,metaTier)
     if not d then return nil,parseErr end
     d.player=username
     return d
@@ -386,7 +458,7 @@ local function pruneMutedQueue(queue,muted)
     return count
 end
 -- Pure parser interface for offline tests. Not reached in Roblox.
-if not game then return {playerKey=playerKey,pruneMutedQueue=pruneMutedQueue,validEndpoint=validEndpoint,validToken=validToken,normalizeEndpoint=normalizeEndpoint,mutationSet=mutationSet,passFilter=passFilter,fishSet=fishSet,parseAnnouncement=parseAnnouncement,announcementText=announcementText,parseServerMessage=parseServerMessage,isHere=isHere,isGlobalChannel=isGlobalChannel,eligibleSource=eligibleSource,rosterAliases=rosterAliases,publicFingerprint=publicFingerprint,publicEventId=publicEventId} end
+if not game then return {playerKey=playerKey,pruneMutedQueue=pruneMutedQueue,validEndpoint=validEndpoint,validToken=validToken,normalizeEndpoint=normalizeEndpoint,mutationSet=mutationSet,passFilter=passFilter,fishSet=fishSet,replaceCatalog=replaceCatalog,parseAnnouncement=parseAnnouncement,announcementText=announcementText,parseServerMessage=parseServerMessage,isHere=isHere,isGlobalChannel=isGlobalChannel,eligibleSource=eligibleSource,rosterAliases=rosterAliases,publicFingerprint=publicFingerprint,publicEventId=publicEventId} end
 
 local Players=game:GetService("Players")
 local HttpService=game:GetService("HttpService")
@@ -404,10 +476,10 @@ local gui=Instance.new("ScreenGui")
 gui.Name="JEJE_Webhook_v1";gui.ResetOnSpawn=false;gui.DisplayOrder=120;gui.Parent=pg
 local stop=Instance.new("BindableEvent");stop.Name="Stop";stop.Parent=gui
 local alive=true;local busy=false;local pending=nil;local lastAttempt=-100;local lastCompleted=-100
-local stopPublicMonitor,startPublicMonitor
+local stopPublicMonitor,startPublicMonitor,resetMonitorData,recordDelivery
 local publicQueue={}
 local mutedPlayers={}
-local endpoint=normalizeEndpoint(CONFIG.ENDPOINT) or "";local token=CONFIG.TOKEN
+local endpoint=normalizeEndpoint(CONFIG.ENDPOINT) or "";local token="";local botReady=false;local infoBusy=false
 local tierFilter={SECRET=true,FORGOTTEN=true};local selectedMutations={};local extraFilter={fish={},shiny=false,big=false}
 local statusBox
 local cleanupHooks={}
@@ -435,7 +507,7 @@ local frame=Instance.new("Frame");frame.Name="Panel";frame.Size=UDim2.new(.90,0,
 local limit=Instance.new("UISizeConstraint");limit.MaxSize=Vector2.new(370,350);limit.Parent=frame
 local mark=textObject("TextLabel",frame,"J",22,true);mark.Position=UDim2.fromOffset(10,8);mark.Size=UDim2.fromOffset(32,32);mark.BackgroundTransparency=0;mark.BackgroundColor3=C.raised;round(mark,9);stroke(mark,C.teal)
 local header=textObject("TextLabel",frame,"JEJE WEBHOOK",15,true);header.Position=UDim2.fromOffset(50,6);header.Size=UDim2.new(1,-144,0,20);header.TextXAlignment=Enum.TextXAlignment.Left;header.TextTruncate=Enum.TextTruncate.AtEnd
-local subtitle=textObject("TextLabel",frame,"FISH IT / LITE 2.5",10,false);subtitle.Position=UDim2.fromOffset(50,25);subtitle.Size=UDim2.new(1,-144,0,14);subtitle.TextColor3=C.muted;subtitle.TextXAlignment=Enum.TextXAlignment.Left;subtitle.TextTruncate=Enum.TextTruncate.AtEnd
+local subtitle=textObject("TextLabel",frame,"FISH IT / MULTI BOT 3.0.1",10,false);subtitle.Position=UDim2.fromOffset(50,25);subtitle.Size=UDim2.new(1,-144,0,14);subtitle.TextColor3=C.muted;subtitle.TextXAlignment=Enum.TextXAlignment.Left;subtitle.TextTruncate=Enum.TextTruncate.AtEnd
 local mini=textObject("TextButton",frame,"-",22,true);mini.Size=UDim2.fromOffset(34,32);mini.Position=UDim2.new(1,-82,0,8);mini.BackgroundTransparency=0;mini.BackgroundColor3=C.surface;round(mini,9);stroke(mini)
 local close=textObject("TextButton",frame,"×",20,true);close.Name="Close";close.Size=UDim2.fromOffset(34,32);close.Position=UDim2.new(1,-44,0,8);close.BackgroundTransparency=.10;close.BackgroundColor3=C.surface;close.TextColor3=C.red;round(close,9);stroke(close)
 close.Activated:Connect(function()
@@ -557,10 +629,10 @@ local function pauseMonitor()
     if stopPublicMonitor then stopPublicMonitor() end
 end
 local refreshFailure
-local function configured() return validEndpoint(endpoint) and validToken(token) and type(requestFn)=="function" end
+local function configured() return botReady and validEndpoint(endpoint) and validToken(token) and type(requestFn)=="function" end
 local function requestSend(d,retry)
     if busy then status("Sedang mengirim...",true);return false end
-    if not configured() then status("Simpan URL HTTPS + sender token dulu. HTTP request harus tersedia.",true);return false end
+    if not configured() then status("Hubungkan token bot yang valid terlebih dahulu.",true);return false end
     if pending and not retry then status("Ada pengiriman gagal. Retry atau buang antrean dulu.",true);return false end
     if retry and not pending then status("Tidak ada antrean retry.",true);return false end
     if os.clock()-lastAttempt<8.3 then status("Cooldown 8 detik; coba kembali dengan ID yang sama.",true);return false end
@@ -570,13 +642,13 @@ local function requestSend(d,retry)
         status("Notifikasi player dimute; tidak dikirim.");return true
     end
     if not retry and not d.isTest and not passFilter(d,tierFilter,selectedMutations,extraFilter) then
-        status("Dilewati oleh filter panel: "..d.tier.." / "..d.mutation)
+        status("Dilewati oleh filter panel: "..d.tier.." / "..d.mutation);if recordDelivery then recordDelivery(d.fish,"Filter panel") end
         return true -- mark catch handled; no HTTP request
     end
     d.eventId=d.eventId or HttpService:GenerateGUID(false)
     d.player=d.player or player.Name
     -- Only these fields go to your own endpoint. Never send inventory, cookies, or admin secrets.
-    local payload={eventId=d.eventId,player=d.player,fish=d.fish,tier=d.tier,mutation=d.mutation,weight=d.weight,chance=d.chance,location=d.location,caughtAt=d.caughtAt,shiny=d.shiny,big=d.big}
+    local payload={eventId=d.eventId,player=d.player,fish=d.fish,tier=d.tier,mutation=d.mutation,weight=d.weight,chance=d.chance,location=d.location,caughtAt=d.caughtAt,shiny=d.shiny,big=d.big,isTest=d.isTest==true}
     local okBody,body=pcall(function() return HttpService:JSONEncode(payload) end)
     if not okBody then status("Data JSON tidak valid.",true);return false end
     busy=true;pending=d;if refreshFailure then refreshFailure() end;lastAttempt=os.clock();status("Mengirim "..d.fish.."...")
@@ -585,78 +657,86 @@ local function requestSend(d,retry)
         local ok,res=pcall(requestFn,{Url=endpoint,Method="POST",Headers={["Content-Type"]="application/json",Authorization="Bearer "..token},Body=body})
         busy=false;lastCompleted=os.clock();if refreshFailure then refreshFailure() end
         if not alive then return end
-        if not ok or type(res)~="table" then pauseMonitor();status("HTTP gagal. Monitor dihentikan. Gunakan Retry dengan ID sama.",true);return end
+        if not ok or type(res)~="table" then pending=nil;if refreshFailure then refreshFailure() end;status("Respons HTTP tidak pasti. Cek riwayat bot; lanjut tangkapan berikutnya.",true);if recordDelivery then recordDelivery(d.fish,"HTTP tidak pasti") end;return end
         local code=tonumber(res.StatusCode or res.Status or 0) or 0
         local decodedOk,result=pcall(function() return HttpService:JSONDecode(res.Body or "{}") end)
         local answer=decodedOk and type(result)=="table" and result.status or nil
         if code>=200 and code<300 and (answer=="submitted" or answer=="simulated" or answer=="duplicate" or answer=="filtered") then
             pending=nil;if refreshFailure then refreshFailure() end
             local msg={submitted="Diteruskan ke WhatsApp (cek grup)",simulated="DEMO berhasil; tidak mengirim WA",duplicate="Duplikat: tidak dikirim lagi",filtered="Disaring oleh pengaturan gateway"}
-            status("HTTP "..code.." | "..msg[answer])
+            status("HTTP "..code.." | "..msg[answer]..(result.reason and (": "..tostring(result.reason)) or ""));if recordDelivery then recordDelivery(d.fish,msg[answer]..(result.reason and (": "..tostring(result.reason)) or "")) end
         else
-            pauseMonitor()
-            local hints={
-                [400]="Data ditolak gateway; buang pengiriman gagal dan periksa log.",
-                [401]="Sender token salah / sudah direset. Buang antrean sebelum mengganti token.",
-                [403]="Periksa domain HTTPS dan konfigurasi reverse proxy hosting.",
-                [409]="Pilih grup tujuan di dashboard admin.",
-                [429]="Server sibuk / cooldown. Tunggu lalu Retry dengan ID sama.",
-                [502]="Pengiriman WA gagal; periksa izin dan riwayat sebelum retry.",
-                [503]="WhatsApp atau renderer belum siap; periksa dashboard.",
-            }
-            status("HTTP "..code.." | "..(hints[code] or "Periksa log Pterodactyl.").." Monitor OFF.",true)
+            pending=nil;if refreshFailure then refreshFailure() end
+            if recordDelivery then recordDelivery(d.fish,"HTTP "..code.." / "..tostring(decodedOk and type(result)=="table" and result.error or "Gagal")) end
+            if (code==429 or code==503) and d.fromPublic and (d.retries or 0)<3 and #publicQueue<24 then
+                d.retries=(d.retries or 0)+1;table.insert(publicQueue,1,d)
+                status("HTTP "..code.." | Retry "..d.retries.."/3",true)
+            elseif code==401 or code==403 or code==409 then
+                botReady=false;pauseMonitor();status("HTTP "..code.." | Hubungkan ulang bot / periksa grup.",true)
+            else
+                status("HTTP "..code.." | "..tostring(decodedOk and type(result)=="table" and result.error or "Pengiriman gagal; cek riwayat")..". Monitor lanjut.",true)
+            end
         end
     end)
     return true
 end
-label("01 / WHATSAPP GATEWAY",22,C.teal)
-local endpointBox=input("https://webhook.domainkamu.com",endpoint)
-local tokenBox=input("Sender-only token (64 hex)","")
--- Connection status stays visible in the footer of every tab.
-local saveButton=button("Simpan koneksi",function()
-    if busy or pending then status("Selesaikan pengiriman aktif/gagal sebelum mengganti koneksi.",true);return end
-    local e=normalizeEndpoint(endpointBox.Text);local t=trim(tokenBox.Text)
-    if t=="" then t=token end
-    if not e or not validToken(t) then status("URL harus HTTPS /catch; token 64 hex.",true);return end
-    local changed=(e~=endpoint or t~=token)
-    local cleared=changed and #publicQueue or 0
-    if changed then for i=#publicQueue,1,-1 do publicQueue[i]=nil end end
-    endpoint=e;endpointBox.Text=e;token=t;tokenBox.Text=""
-    if changed then pauseMonitor() end
-    status("Koneksi disimpan. "..(cleared>0 and (cleared.." antrean lama dibuang. ") or "").."Monitor otomatis.")
-    if startPublicMonitor then startPublicMonitor();selectTab(1) end
-end)
-local healthButton=button("Cek server",function()
-    local e=normalizeEndpoint(endpointBox.Text)
-    if busy then status("Sedang mengirim...",true);return end
-    if not e or type(requestFn)~="function" then status("Isi domain HTTPS yang valid; HTTP request harus tersedia.",true);return end
-    busy=true;if refreshFailure then refreshFailure() end;status("Memeriksa /healthz...")
+label("01 / WHATSAPP BOT",22,C.teal)
+local tokenBox=input("Masukkan token bot (64 hex)","")
+local botDetails=label("Bot: -\nNomor: -\nGrup: -",66,C.text)
+local botFilterDetails=label("Filter dashboard: -",42,C.muted)
+local connectButton
+local function botInfo(candidate,connecting)
+    if infoBusy or busy then return end
+    if not validToken(candidate) or type(requestFn)~="function" then status("Token harus 64 karakter hex.",true);return end
+    infoBusy=true
+    if connecting then
+        pauseMonitor();botReady=false;token="";pending=nil
+        for i=#publicQueue,1,-1 do publicQueue[i]=nil end
+        if resetMonitorData then resetMonitorData() end
+        botDetails.Text="Memeriksa token bot...";botFilterDetails.Text="Filter dashboard: -";status("Menghubungkan bot...")
+    end
     task.spawn(function()
+        local ok,res=pcall(requestFn,{Url=endpoint:sub(1,-7).."/bot-info",Method="GET",Headers={Accept="application/json",Authorization="Bearer "..candidate}})
+        infoBusy=false
         if not alive then return end
-        local ok,res=pcall(requestFn,{Url=e:sub(1,-7).."/healthz",Method="GET",Headers={Accept="application/json"}})
-        busy=false;if refreshFailure then refreshFailure() end
-        if not alive then return end
-        if not ok or type(res)~="table" then status("Server tidak terjangkau; cek domain dan SSL.",true);return end
-        local code=tonumber(res.StatusCode or res.Status or 0) or 0
-        local decodedOk,result=pcall(function() return HttpService:JSONDecode(res.Body or "{}") end)
-        if code==200 and decodedOk and type(result)=="table" and result.status=="ok" then
-            status("Gateway ONLINE. Status WhatsApp/token belum diuji.")
-        else status("Health check HTTP "..code.."; cek reverse proxy HTTPS.",true) end
+        if not connecting and token~=candidate then return end
+        local code=ok and type(res)=="table" and tonumber(res.StatusCode or res.Status or 0) or 0
+        local decoded,info=pcall(function() return HttpService:JSONDecode(ok and type(res)=="table" and res.Body or "{}") end)
+        if code~=200 or not decoded or type(info)~="table" or type(info.bot)~="table" or not replaceCatalog(info.catalog) then
+            if connecting or code==401 or code==403 then
+                token="";botReady=false;pauseMonitor();botDetails.Text="Bot belum terhubung";status("Token/API bot tidak valid (HTTP "..code..").",true)
+            end
+            return
+        end
+        token=candidate;tokenBox.Text="";botReady=info.ready==true
+        local b=info.bot
+        botDetails.Text="Bot: "..tostring(b.name or "-").."\nNomor: "..tostring(b.phone or "Belum tersedia").."\nGrup: "..tostring(b.groupName or "Belum dipilih")
+        local f=info.filters
+        if type(f)=="table" and type(f.tiers)=="table" then
+            local tiers={};for _,t in ipairs(f.tiers) do if validTier(t) then tiers[#tiers+1]=t end end
+            botFilterDetails.Text="Dashboard: "..table.concat(tiers," + ").."\nMutation: "..(type(f.mutations)=="table" and #f.mutations>0 and "terbatas" or "semua").." | Shiny: "..(f.shinyOnly and "only" or "all").." | Big: "..(f.bigOnly and "only" or "all")
+        else botFilterDetails.Text="Filter dashboard: tidak tersedia" end
+        if connectButton then connectButton.Text=botReady and "Ganti / refresh token bot" or "Connect Bot" end
+        if not botReady then pauseMonitor();status("Bot belum siap: "..tostring(b.status).." / periksa grup.",true)
+        elseif connecting then status(info.demo and "Bot demo terhubung" or "Bot terhubung. Monitor otomatis.");if startPublicMonitor then startPublicMonitor();selectTab(1) end end
     end)
+end
+connectButton=button("Connect Bot",function()
+    local candidate=trim(tokenBox.Text);if candidate=="" then candidate=token end
+    botInfo(candidate,true)
+end,C.teal)
+button("Test WhatsApp",function()
+    requestSend({isTest=true,player=player.Name,fish="Withering Core",tier="SECRET",mutation="Arctic Frost",weight="900K kg",chance="1 in 3M"})
 end)
-pair(saveButton,healthButton)
-button("Test WhatsApp (simulasi)",function()
-    requestSend({isTest=true,player=("[TEST] "..player.Name):sub(1,40),fish="TEST - Withering Core",tier="SECRET",mutation="Arctic Frost",weight="900K kg",chance="1 in 3M"})
+label("Nomor disamarkan. Token hanya dalam memori.",28)
+refreshFailure=function() end
+-- Synchronize the admin-maintained catalog without asking the player to replace Lua.
+task.spawn(function()
+    while alive do
+        task.wait(90)
+        if alive and validToken(token) and not busy and not infoBusy then botInfo(token,false) end
+    end
 end)
-label("Token hanya di memori. Test LIVE mengirim pesan nyata.",30)
-local retryButton=button("Retry pengiriman gagal",function() requestSend(nil,true) end)
-local discardButton=button("Buang pengiriman gagal",function()
-    if busy then status("Masih mengirim.",true);return end
-    pending=nil;pauseMonitor();if refreshFailure then refreshFailure() end;status("Pengiriman gagal dibuang. Start Monitor kembali.")
-end)
-local failedRow=pair(retryButton,discardButton)
-refreshFailure=function() if alive then failedRow.Visible=pending~=nil and not busy end end
-refreshFailure()
 
 label("02 / FILTER TANGKAPAN",22,C.teal)
 local function tierToggle(tier)
@@ -665,9 +745,10 @@ local function tierToggle(tier)
         status("Filter panel diperbarui. Filter server tetap berlaku.")
     end)
 end
-pair(tierToggle("SECRET"),tierToggle("FORGOTTEN"))
-local mutationFilterBox=input("Mutation: Binary, Glitch (kosong = semua)","")
-local fishFilterBox=input("Fish: Ghost Shark (kosong = semua)","")
+local secretButton,forgottenButton=tierToggle("SECRET"),tierToggle("FORGOTTEN")
+pair(secretButton,forgottenButton)
+local mutationFilterBox=input("Mutation (kosong = semua)","")
+local fishFilterBox=input("Nama ikan (kosong = semua)","")
 button("Terapkan filter",function()
     selectedMutations=mutationSet(mutationFilterBox.Text);extraFilter.fish=fishSet(fishFilterBox.Text)
     status("Filter diperbarui. Pisahkan nama dengan koma.")
@@ -679,6 +760,16 @@ local bigFilterButton=button("Big only: OFF",function(o)
     extraFilter.big=not extraFilter.big;o.Text="Big only: "..(extraFilter.big and "ON" or "OFF");o.TextColor3=extraFilter.big and C.green or C.text
 end)
 pair(shinyFilterButton,bigFilterButton)
+button("Reset filter panel - semua Secret & Forgotten",function()
+    tierFilter.SECRET=true;tierFilter.FORGOTTEN=true
+    selectedMutations={};extraFilter.fish={};extraFilter.shiny=false;extraFilter.big=false
+    mutationFilterBox.Text="";fishFilterBox.Text=""
+    secretButton.Text="SECRET: ON";forgottenButton.Text="FORGOTTEN: ON"
+    secretButton.TextColor3=C.green;forgottenButton.TextColor3=C.green
+    shinyFilterButton.Text="Shiny only: OFF";bigFilterButton.Text="Big only: OFF"
+    shinyFilterButton.TextColor3=C.text;bigFilterButton.TextColor3=C.text
+    status("Filter panel reset. Filter dashboard tidak diubah.")
+end)
 label("Shiny/Big disaring hanya jika tertulis pada pengumuman.",32)
 -- One automatic local-player monitor; no source selector.
 label("03 / AUTO CATCH MONITOR",22,C.teal)
@@ -687,17 +778,32 @@ local chatConnections={};local channelConnections={}
 local acceptedCount=0;local droppedCount=0;local publicSeen={};local receivedIds={}
 local apiEvents=0;local systemEvents=0;local lastDiagnosticRefresh=-100
 local lastPreview="Menunggu tangkapan baru."
+local rejectionCount=0;local lastReject="-";local lastDelivery="-"
 local publicStatus=label("AUTO MONITOR OFF",96,C.text)
+local rejectionStatus=label("Ditolak: 0 | Terakhir: -",56,C.muted)
+local deliveryStatus=label("Pengiriman terakhir: -",48,C.muted)
 local function refreshPublic()
     if not alive then return end
     publicStatus.Text="AUTO MONITOR "..(publicOn and "ON" or "OFF")..
         " | Player "..#Players:GetPlayers().."\nCatch "..acceptedCount.." | Queue "..#publicQueue.." | Drop "..droppedCount..
         "\nEvent "..apiEvents.." | Sistem "..systemEvents.."\n"..lastPreview
+    rejectionStatus.Text="Ditolak: "..rejectionCount.." | "..lastReject
+    deliveryStatus.Text="Pengiriman: "..lastDelivery
     floatingDot.BackgroundColor3=publicOn and C.green or C.muted
     if publicButton then
         publicButton.Text=publicOn and "Stop Monitor" or "Start Monitor"
         publicButton.BackgroundColor3=publicOn and C.green or C.teal;publicButton.TextColor3=publicOn and C.dark or C.text
     end
+end
+local function recordReject(reason)
+    rejectionCount=rejectionCount+1;lastReject=tostring(reason):sub(1,120);refreshPublic()
+end
+recordDelivery=function(fish,reason)
+    lastDelivery=tostring(fish):sub(1,64).." | "..tostring(reason):sub(1,100);refreshPublic()
+end
+resetMonitorData=function()
+    rejectionCount=0;lastReject="-";lastDelivery="-"
+    acceptedCount=0;droppedCount=0;publicSeen={};receivedIds={};apiEvents=0;systemEvents=0;lastPreview="Menunggu tangkapan baru.";refreshPublic()
 end
 stopPublicMonitor=function()
     publicOn=false
@@ -727,15 +833,13 @@ local function enqueuePublic(message,channelHint)
     if text then fields,fieldError=catchFields(text,"here") end
     if not fields then
         -- Only show generic parser reasons for catch-shaped system announcements.
-        if chatPlain(body):lower():find("obtained%s+an?%s+") then
-            lastPreview="Parser: "..tostring(why or fieldError or "Format tidak dikenal")
-            refreshPublic()
+        if chatPlain(body):lower():find("obtained%s+an?%s+") or chatPlain(body):lower():find("caught%s+an?%s+") then
+            recordReject("Parser: "..tostring(why or fieldError or "Format tidak dikenal"))
         else refreshDiagnostic() end
         return
     end
     if not eligibleSource(channel,prefix,body,metadata,source~=nil,"here") then
-        lastPreview="Kanal ditolak: "..(trim(channel)=="" and "(kosong)" or trim(channel):sub(1,36))
-        refreshPublic();return
+        recordReject("Kanal: "..(trim(channel)=="" and "(kosong)" or trim(channel):sub(1,36)));return
     end
     local receivedKey=publicEventId(id)
     local nowEvent=os.clock()
@@ -750,11 +854,10 @@ local function enqueuePublic(message,channelHint)
     local names=rosterAliases(Players:GetPlayers())
     local d,why=parseServerMessage(prefix,body,channel,metadata,false,names,"here")
     if not d then
-        if why~="Fish not in catalog" then lastPreview="Parser: "..tostring(why) end
-        refreshPublic();return
+        recordReject("Parser: "..tostring(why));return
     end
-    if mutedPlayers[playerKey(d.player)] then lastPreview="Dilewati: player dimute";refreshPublic();return end
-    if not passFilter(d,tierFilter,selectedMutations,extraFilter) then lastPreview="Dilewati filter: "..d.fish;refreshPublic();return end
+    if mutedPlayers[playerKey(d.player)] then recordReject("Mute: "..d.fish);return end
+    if not passFilter(d,tierFilter,selectedMutations,extraFilter) then recordReject("Filter panel: "..d.fish.." / "..d.tier);return end
     d.fromPublic=true
     local now=os.clock();local fp="data:"..publicFingerprint(d);local eid=publicEventId(id);local key=eid and ("id:"..eid) or nil
     local count=0;local oldest,oldestTime
@@ -820,8 +923,9 @@ task.spawn(function()
     while alive do
         task.wait(.5)
         if alive and publicOn and #publicQueue>0 and not busy and not pending and os.clock()-math.max(lastAttempt,lastCompleted)>=9 then
-            local d=publicQueue[1]
-            if requestSend(d) then table.remove(publicQueue,1);refreshPublic() end
+            local d=table.remove(publicQueue,1)
+            if not requestSend(d) then table.insert(publicQueue,1,d) end
+            refreshPublic()
         end
     end
 end)
